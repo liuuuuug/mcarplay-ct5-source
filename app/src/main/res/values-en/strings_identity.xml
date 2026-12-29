@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="id_source_settings">read from system settings</string>
+    <string name="id_source_manual">entered manually</string>
+    <string name="id_source_remembered">saved from an earlier read</string>
+    <string name="id_source_confirmed">confirmed real address</string>
+    <string name="id_source_none">not available</string>
+</resources>

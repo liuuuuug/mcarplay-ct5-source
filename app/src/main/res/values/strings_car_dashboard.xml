@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="car_source_title">画面来源</string>
+    <string name="car_source_current">画面来源 · %1$s</string>
+    <string name="car_source_carwith">CarWith</string>
+    <string name="car_source_description">本版本仅提供 CarWith 画面来源：使用小米车联界面投屏到车机，无需 Shizuku、无需 root。</string>
+    <string name="car_source_disconnect_first">断开连接后可以切换画面来源。</string>
+    <string name="car_dashboard_unavailable">该画面来源已移除，请在「画面来源」中选择 CarWith 后重新连接。</string>
+    <string name="car_dashboard_audio">开启车机侧声音需要录音和投屏授权，才能把导航语音和音乐送到车机。</string>
+    <string name="car_dashboard_audio_denied">未获取音频捕获权限，请重新开启声音或选择仅推视频。</string>
+    <string name="car_google_maps">Google Maps</string>
+    <string name="car_waze">Waze</string>
+    <string name="car_amap">高德地图</string>
+    <string name="car_baidu_map">百度地图</string>
+</resources>

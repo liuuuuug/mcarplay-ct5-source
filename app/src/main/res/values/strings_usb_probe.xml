@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="zh-rCN">
+    <string name="usb_probe_title">USB 数据线协议探针</string>
+    <string name="usb_probe_entry_desc">无线连不上时插数据线：抓车机协议接口与桥接需要的信息，导出报告</string>
+</resources>

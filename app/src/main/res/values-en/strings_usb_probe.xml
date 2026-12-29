@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="en">
+    <string name="usb_probe_title">USB Wired Protocol Probe</string>
+    <string name="usb_probe_entry_desc">When wireless fails, plug in USB to capture head-unit interfaces and the bridge requirement checklist, then export a report</string>
+</resources>

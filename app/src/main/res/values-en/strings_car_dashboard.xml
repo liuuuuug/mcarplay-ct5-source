@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="car_source_title">Display source</string>
+    <string name="car_source_current">Display source · %1$s</string>
+    <string name="car_source_carwith">CarWith</string>
+    <string name="car_source_description">Only the CarWith display source is available: it projects Xiaomi’s car interface to the head unit, no Shizuku or root needed.</string>
+    <string name="car_source_disconnect_first">Disconnect before changing the display source.</string>
+    <string name="car_dashboard_unavailable">That display source was removed. Pick CarWith under Display source and connect again.</string>
+    <string name="car_dashboard_audio">Sound on the car needs recording and screen capture permission to send navigation prompts and music.</string>
+    <string name="car_dashboard_audio_denied">Audio capture permission was denied. Try again or connect with video only.</string>
+    <string name="car_google_maps">Google Maps</string>
+    <string name="car_waze">Waze</string>
+    <string name="car_amap">Amap</string>
+    <string name="car_baidu_map">Baidu Maps</string>
+</resources>

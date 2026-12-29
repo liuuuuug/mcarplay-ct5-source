@@ -200,7 +200,7 @@ object BridgeRequirementChecklist {
                     if (info?.displayWidth != null) {
                         "${info.displayWidth}×${info.displayHeight ?: "?"} type=${info.displayType ?: "?"} safeArea=${info.hasSafeArea} viewAreas=${info.hasViewAreas}"
                     } else if (isCt5) {
-                        "${Ct5Profile.DISPLAY_WIDTH}×${Ct5Profile.DISPLAY_HEIGHT}；仅避让右侧曲面，建议 80% 缩放"
+                        "${Ct5Profile.DISPLAY_WIDTH}×${Ct5Profile.DISPLAY_HEIGHT} 全流铺满；仅避让右侧 374px 曲面"
                     } else {
                         ""
                     },

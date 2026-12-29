@@ -57,6 +57,7 @@ import com.mcarplay.app.carlife.CarLifeSession
 import com.mcarplay.app.carlife.CarLifeSessionRegistry
 import com.mcarplay.app.compat.CompatibilityPrefs
 import com.mcarplay.app.compat.Ct5Profile
+import com.mcarplay.app.compat.LiveLabRegistry
 import com.mcarplay.app.compat.ReceiverCompatibility
 import com.mcarplay.app.compat.ReceiverDetectionRuntime
 import com.mcarplay.app.compat.ReceiverObservation
@@ -4000,6 +4001,7 @@ object SessionController {
             inheritMfiFromRfcomm = { RfcommMfiEvidence.isFresh() },
             ct5DeviceStateBurst = ct5A2ll,
             stableDeviceUuid = { RfcommMfiEvidence.deviceUuid },
+            sessionRestartOnMarker = ct5A2ll && LiveLabRegistry.sessionRestartOnMarker,
         ).also { created ->
             created.onControlChannelClosed = { retryBufferedInvite(created) }
             created.onMilestone = onMilestone

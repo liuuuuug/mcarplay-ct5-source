@@ -278,6 +278,43 @@ class Iap2LinkEngine(
         originateSynchronization(nowMillis)
     }
 
+    /**
+     * 会话内重协商（CT5 / GM A2LL 事件通道 marker 重识别）。
+     *
+     * 车机在一次完整的控制会话（0x1D00 → MFi → 突发）之后，会在事件通道上以 1 Hz
+     * 重发 SYN marker，要求重新开链并重新 identification——若只计不答，约 20 s 后
+     * 车机直接 FIN 拆掉整条 AirPlay 控制通道（14:44:19~14:44:39 现场日志，连续 20 个
+     * marker 无人应答）。此处清空旧代际的发送窗口、待发队列和会话表，回到 NEGOTIATING
+     * 并重新发 marker + 本表 SYN；保留 [peerRestarts] 供上层观察代际。
+     *
+     * 与 [renegotiateOnPeerMarker] 的蓝牙链路代际重建不同：那条路径是「采纳对端 SYN
+     * 并回显 SYN|ACK」，本路径是「我们主动重新发起协商」，对应车机 marker 是 DETECT
+     * 而非 SYN 的事件通道语义。
+     */
+    fun restartNegotiation(nowMillis: Long) {
+        if (state == State.DEAD) return
+        state = State.NEGOTIATING
+        unacknowledged.clear()
+        sendBacklog.clear()
+        pendingEvents.clear()
+        receive.reset()
+        retransmitDeadline = null
+        peerSynchronization = null
+        adoptedSynchronization = null
+        adoptedPeerControlSessionId = null
+        lastSentAcknowledged = null
+        lastPeerAcknowledgement = null
+        lastReceivedInOrder = 0
+        lastEchoPeerSequence = null
+        lastEchoPeerSync = null
+        lastEchoAck = 0
+        restartEchoSequence = null
+        renegotiateUntilMillis = 0L
+        peerMarkerTimes.clear()
+        sentSequence = nextSequence(sentSequence)
+        initiate(nowMillis)
+    }
+
     private fun originateSynchronization(nowMillis: Long) {
         originatedSyn = true
         sendSynchronization()
@@ -1075,6 +1112,13 @@ class Iap2LinkEngine(
         private var tail = 0
 
         val size: Int get() = tail - head
+
+        /** 丢弃旧代际的半帧残留，避免重协商时把上一轮的尾巴拼进新 SYN。 */
+        fun reset() {
+            head = 0
+            tail = 0
+            segments.clear()
+        }
 
         fun remainingCapacity(): Int {
             compact()

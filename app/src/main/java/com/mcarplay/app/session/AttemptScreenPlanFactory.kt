@@ -7,6 +7,8 @@ import com.mcarplay.app.VideoEndCapture
 import com.mcarplay.app.airplay.AirPlayClient
 import com.mcarplay.app.airplay.DisplaySurfaceReport
 import com.mcarplay.app.carlife.CarLifeSession
+import com.mcarplay.app.compat.Ct5Profile
+import com.mcarplay.app.compat.LiveLabRegistry
 import com.mcarplay.app.compat.ReceiverCompatibility
 import com.mcarplay.app.video.ExternalVideoSource
 import com.mcarplay.app.video.VideoSender
@@ -116,6 +118,14 @@ internal class AttemptScreenPlanFactory(
             "DISPLAY: 流 ${setup.displayWidth}x${setup.displayHeight} → " +
                 "${effectiveW}x$effectiveH（$scalePercent%）@${targetFps}fps",
         )
+        setup.ct5CurvedDisplay?.let { curve ->
+            port.appendLog(
+                "DISPLAY: CT5 异形屏画布确认 车机流 ${curve.width}x${curve.height} → 输出 ${effectiveW}x$effectiveH；" +
+                    "不按建议 safeArea 1344x474 缩小，左/上/下铺满，右侧曲面最多避让 ${curve.controlInsets.right}px" +
+                    "（顶部 ${curve.rightInsetAt(0)}px → 底部 ${curve.rightInsetAt(curve.height)}px，逐行收窄）" +
+                    if (scalePercent != 100) "；当前手动缩放 $scalePercent%，可在显示面板恢复 100% 全流" else "（100% 全流铺满）",
+            )
+        }
         // 实验（issue #62）：面板几何同时成为触摸映射的源尺寸。目前没有证据
         // 证明车机 HID 坐标范围也随之变化；若它仍按 displays[0] 上报，触摸会偏移。
         // 这里明确写出待验证点，避免把「实验已开启」误读成「触摸已适配」。
@@ -148,8 +158,17 @@ internal class AttemptScreenPlanFactory(
                     client.modes.phoneOwnsScreen &&
                         !(screenPolicy.rebuildScreenOnResourceReturn && client.modes.screenNeedsRebuild)
                 },
+                // CT5 超采样时源尺寸会大于车机流，必须让手机端 GL 缩放回精确几何；
+                // 若 CarWith 未采纳超采样请求、源尺寸与车机流一致，TranscodePolicy 不会触发转码。
                 transcodeOnGeometryMismatch =
-                    client.receiverCompatibility().transcodeOnGeometryMismatch && setup.displayFromInfo,
+                    (client.receiverCompatibility().transcodeOnGeometryMismatch && setup.displayFromInfo) ||
+                        (client.isCt5A2LL() &&
+                            setup.displayFromInfo &&
+                            Ct5Profile.supersampledRequest(
+                                setup.displayWidth,
+                                setup.displayHeight,
+                                LiveLabRegistry.ct5VideoSupersample,
+                            ) != null),
                 // 宽高比自动转码同样受 Policy 约束：手动「通用」关闭，
                 // WinPlay/DiPlay 等软件接收端由 Policy 排除。
                 transcodeOnAspectMismatch =

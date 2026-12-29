@@ -69,16 +69,9 @@ class Ct5GuideActivity : AppCompatActivity() {
         root.addView(
             body("• 画布：${Ct5Profile.DISPLAY_WIDTH}×${Ct5Profile.DISPLAY_HEIGHT}，触摸逻辑 X 上限 ${Ct5Profile.TOUCH_LOGICAL_MAX_X}（按描述符归一化）"),
         )
-        root.addView(body("• 屏幕安全区：仅避让右侧曲面，左/上/下铺满，不产生 178px 黑边"))
+        root.addView(body("• 异形屏适配：全流 ${Ct5Profile.DISPLAY_WIDTH}×${Ct5Profile.DISPLAY_HEIGHT} 铺满（与 DroidCar 桌面一致），safeArea 仅建议 UI 区，左/上/下铺满，仅避让右侧 374px 曲面，不产生 178px 黑边"))
         root.addView(body("• iAP2 白名单：抑制 0xA100 / 0xFFFA / 0xFFF0，避免出画约 20 秒断连"))
-        root.addView(
-            body(
-                "• 建议编码分辨率：80%（${Ct5Profile.scaledVideoSize(
-                    Ct5Profile.DISPLAY_WIDTH,
-                    Ct5Profile.DISPLAY_HEIGHT,
-                ).first}×${Ct5Profile.scaledVideoSize(Ct5Profile.DISPLAY_WIDTH, Ct5Profile.DISPLAY_HEIGHT).second}）",
-            ),
-        )
+        root.addView(body("• 清晰度：默认全流 100% 透传；超采样实验可在云端调控 ct5_video_supersample（1=透传，2=3792×1108 缩回全流），卡顿请设回 1"))
 
         root.addView(header("三、停车连接步骤"))
         for (step in XiaomiHyperOsGuide.connectionSteps()) {

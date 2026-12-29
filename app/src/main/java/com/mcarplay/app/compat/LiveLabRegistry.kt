@@ -33,6 +33,27 @@ object LiveLabRegistry {
     var mfiRequireResponse: Boolean = false
         private set
 
+    /**
+     * CT5/A2LL 会话内 marker 重识别（DroidCar 机制融合，默认 true）。
+     * 车机在一次完整控制会话后以 1 Hz 重发 marker 要求重开链并重识别；
+     * 关闭后回退到「只计不答」的旧行为，用于现场单变量 A/B 对照。
+     */
+    @Volatile
+    var sessionRestartOnMarker: Boolean = true
+        private set
+
+    /**
+     * CT5/A2LL 画质超采样倍率（默认 2，范围 1..3；1 = 保持精确几何透传）。
+     *
+     * CT5 车机 `/info displays[0]` 为 1896×554@30，CarWith 以 Baseline/CAVLC
+     * 低复杂度档编码并直接透传给车机，文字与图标边缘略糊。倍率 >1 时请求 CarWith
+     * 按更高分辨率编码（×2 = 3792×1108），再由手机端 GL 线性缩放回 1896×554
+     * 高质量编码；若 CarWith 不接受而回退原尺寸，则自动沿用透传，零风险。
+     */
+    @Volatile
+    var ct5VideoSupersample: Int = 2
+        private set
+
     private val supportedKeys =
         setOf(
             "ct5_marker_renegotiate",
@@ -40,6 +61,8 @@ object LiveLabRegistry {
             "ct5_start_session_wait_ms",
             "ct5_video_only_setup",
             "ct5_mfi_require_response",
+            "ct5_session_restart_on_marker",
+            "ct5_video_supersample",
         )
 
     fun keys(): Set<String> = supportedKeys
@@ -50,6 +73,8 @@ object LiveLabRegistry {
         gmDualGroup = prefs.getBoolean("ct5_gm_dual_group", true)
         startSessionWaitMs = prefs.getInt("ct5_start_session_wait_ms", 8_000).coerceIn(500, 60_000)
         mfiRequireResponse = prefs.getBoolean("ct5_mfi_require_response", false)
+        sessionRestartOnMarker = prefs.getBoolean("ct5_session_restart_on_marker", true)
+        ct5VideoSupersample = prefs.getInt("ct5_video_supersample", 2).coerceIn(1, 3)
         CompatibilityPrefs.loadRuntime(context)
     }
 
@@ -97,6 +122,20 @@ object LiveLabRegistry {
                     parsed.toString()
                 }
 
+                "ct5_session_restart_on_marker" -> {
+                    val parsed = value.toBooleanStrictOrNull() ?: return null
+                    sessionRestartOnMarker = parsed
+                    prefs.edit().putBoolean(key, parsed).apply()
+                    parsed.toString()
+                }
+
+                "ct5_video_supersample" -> {
+                    val parsed = value.toIntOrNull()?.coerceIn(1, 3) ?: return null
+                    ct5VideoSupersample = parsed
+                    prefs.edit().putInt(key, parsed).apply()
+                    parsed.toString()
+                }
+
                 else -> return null
             }
         return normalized
@@ -109,5 +148,7 @@ object LiveLabRegistry {
             "ct5_start_session_wait_ms" to startSessionWaitMs.toString(),
             "ct5_video_only_setup" to CompatibilityPrefs.ct5VideoOnlySetup(context).toString(),
             "ct5_mfi_require_response" to mfiRequireResponse.toString(),
+            "ct5_session_restart_on_marker" to sessionRestartOnMarker.toString(),
+            "ct5_video_supersample" to ct5VideoSupersample.toString(),
         )
 }

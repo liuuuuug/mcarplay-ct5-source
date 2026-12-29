@@ -127,6 +127,8 @@ class AirPlayClient(
     private val inheritMfiFromRfcomm: () -> Boolean = { false },
     private val ct5DeviceStateBurst: Boolean = false,
     private val stableDeviceUuid: () -> String? = { null },
+    /** CT5/A2LL 会话内 marker 重识别开关（DroidCar 机制融合）。 */
+    private val sessionRestartOnMarker: Boolean = false,
 ) {
     internal val explicitStartScreenClaimLease: ExplicitStartScreenClaim.Lease?
         get() = explicitStartScreenClaim
@@ -499,6 +501,13 @@ class AirPlayClient(
             info["sourceVersion"] as? String ?: endpoint.sourceVersion,
         )
     }
+
+    /** 是否 CT5 / GM A2LL 车机（统一判据，供视频协商与链路装配复用）。 */
+    fun isCt5A2LL(): Boolean =
+        Ct5Profile.isCadillacA2LL(
+            negotiatedInfo?.get("manufacturer")?.toString() ?: endpoint.receiverSignals.manufacturer,
+            negotiatedInfo?.get("model")?.toString() ?: endpoint.receiverSignals.model,
+        ) || VehiclePresetRuntime.current == VehiclePreset.CADILLAC_CT5_A2LL
 
     fun receiverCompatibility(): ReceiverCompatibility.Policy {
         val current = endpoint
@@ -1739,6 +1748,7 @@ class AirPlayClient(
             }
         }
         log("AIRPLAY: hidDevices 解析结果 uuids=$parsedHidUuids")
+        val ct5CurvedDisplay = Ct5Profile.curvedDisplayFor(infoRoot, display)
         val info =
             SetupInfo(
                 eventPort = portOf(root["eventPort"]),
@@ -1758,6 +1768,7 @@ class AirPlayClient(
                 keepAliveSendStatsAsBody = (infoRoot?.get("keepAliveSendStatsAsBody") as? Boolean) == true,
                 experimentalPanelGeometry = panelGeometry?.let { it.width!! to it.height!! },
                 nightMode = infoNightMode,
+                ct5CurvedDisplay = ct5CurvedDisplay,
             )
         log(
             "AIRPLAY: ✓ SETUP 完成 eventPort=${info.eventPort} timingPort=${info.timingPort} " +
@@ -1765,6 +1776,13 @@ class AirPlayClient(
                 "display=${info.displayWidth}x${info.displayHeight}@${info.maxFps} " +
                 "displayUuid=${info.displayUuid} nightMode=${info.nightMode?.let(AirPlayNightMode::label) ?: "未声明"}",
         )
+        ct5CurvedDisplay?.let { curve ->
+            log(
+                "DISPLAY: CT5 异形屏适配 画布=${curve.width}x${curve.height}（全流铺满，与 DroidCar 桌面一致）" +
+                    " safeArea 仅建议 UI 区，左/上/下铺满；右侧曲面 ${curve.curveMaximum}px 逐行避让" +
+                    "（顶部 ${curve.rightInsetAt(0)}px → 底部 ${curve.rightInsetAt(curve.height)}px）",
+            )
+        }
         return info
     }
 
@@ -1959,6 +1977,11 @@ class AirPlayClient(
         val experimentalPanelGeometry: Pair<Int, Int>? = null,
         /** `/info nightMode`：接收端当前日夜模式；null = 未声明。 */
         val nightMode: Boolean? = null,
+        /**
+         * CT5 33 英寸环幕屏异形屏几何：全流 1896×554 画布 + 仅右侧 374px 曲面逐行避让。
+         * 只用于画布口径确认与控件避让，绝不把流画布缩到建议 safeArea 1344×474。
+         */
+        val ct5CurvedDisplay: Ct5Profile.Ct5CurvedDisplay? = null,
     )
 
     /** 屏幕流协商结果。 */
@@ -2360,6 +2383,7 @@ class AirPlayClient(
                         created.inheritMfiFromRfcomm = inheritMfiFromRfcomm
                         created.ct5DeviceStateBurst = ct5DeviceStateBurst
                         created.stableDeviceUuid = stableDeviceUuid
+                        created.restartAfterSessionOnMarker = sessionRestartOnMarker
                         created.onMediaKey = { keyCode ->
                             if (iapLink === created && isSessionAlive(epoch)) onMediaKey?.invoke(keyCode)
                         }

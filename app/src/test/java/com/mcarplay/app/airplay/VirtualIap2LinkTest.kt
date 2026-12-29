@@ -57,16 +57,17 @@ private fun resetLinkFrame(): ByteArray {
 }
 
 class VirtualIap2LinkTest {
-    private class Harness(
+    internal class Harness(
         notificationIdempotence: Boolean = Iap2Notifications.IDEMPOTENCE_ENABLED,
     ) {
         val controlSent = ArrayList<ByteArray>()
         val allControl = ArrayList<ByteArray>()
         val eventSent = ArrayList<ByteArray>()
+        val logs = ArrayList<String>()
         val car = Iap2LinkEngine()
         val link =
             VirtualIap2Link(
-                log = { },
+                log = { logs.add(it) },
                 sendEventIap = {
                     eventSent.add(it)
                     true
@@ -83,6 +84,12 @@ class VirtualIap2LinkTest {
             )
         var clock = 0L
         var now = 1L
+
+        /** 推进注入时钟（会话内 marker 间隔判定用）。 */
+        fun advanceClock(ms: Long) {
+            clock += ms
+            now += ms
+        }
 
         /** 车机→手机：喂字节并冲刷链路出站。 */
         fun carToLink() {
@@ -561,9 +568,9 @@ class VirtualIap2LinkTest {
         assertFalse("未认证不得发起 MIB3 设备状态突发", 0x4E0C in ids)
     }
 
-    /** 2026-12-29 CT5：RFCOMM 0xAA03 已确认认证时，隧道不重发无应答挑战/0xAA05，并补齐 0x4E0D 与稳定 UUID。 */
+    /** 2026-12-29 CT5：隧道侧完成真实 MFi 挑战/签名后才发 0xAA05，并补齐 0x4E0D 与稳定 UUID。 */
     @Test
-    fun strictMfiInheritsRfcommEvidenceAndSendsCt5DeviceStateBurst() {
+    fun strictMfiCompletesTunnelChallengeAndSendsCt5DeviceStateBurst() {
         val h = Harness()
         h.link.requireMfiResponse = true
         h.link.inheritMfiFromRfcomm = { true }
@@ -575,10 +582,13 @@ class VirtualIap2LinkTest {
         h.carSends(0x1D01, Iap2Csm.string(0, "CadillacCar") + Iap2Csm.string(1, "A2LL"))
         val ids = h.carSends(0xAA01, Iap2Csm.param(0, ByteArray(612)))
 
-        assertEquals("不应重发它从不应答的 0xAA02", emptyList<Int>(), h.challengeLengths())
-        assertFalse("不得伪造隧道侧 0xAA05", 0xAA05 in ids)
-        assertTrue("必须补齐 0x4E0D", 0x4E0D in ids)
-        assertTrue("必须发 0x4E0C", 0x4E0C in ids)
+        assertEquals("必须先发真实 0xAA02 挑战", listOf(20), h.challengeLengths())
+        assertFalse("未收到真实 0xAA03 前不得伪造 0xAA05", 0xAA05 in ids)
+        assertFalse("未认证不得发设备状态突发", 0x4E0C in ids)
+        val signed = h.carSends(0xAA03, Iap2Csm.param(0, ByteArray(96)))
+        assertTrue("收到真实 0xAA03 后才发 0xAA05", 0xAA05 in signed)
+        assertTrue("必须补齐 0x4E0D", 0x4E0D in signed)
+        assertTrue("必须发 0x4E0C", 0x4E0C in signed)
         val uuidFrame = h.controlFrames().first { it.second == 0x4E0C }
         assertTrue(
             "0x4E0C 必须使用与 RFCOMM 一致的确定性 UUID",

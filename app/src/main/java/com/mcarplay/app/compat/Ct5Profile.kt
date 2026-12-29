@@ -1,6 +1,8 @@
 package com.mcarplay.app.compat
 
+import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * 凯迪拉克 CT5（2024/2025 全新款，33 英寸 9K 环幕屏，通用 A2LL / SA8155 / Cinemo 平台）专属适配参数。
@@ -31,8 +33,35 @@ object Ct5Profile {
     const val ADVISORY_SAFE_WIDTH = 1344
     const val ADVISORY_SAFE_HEIGHT = 474
 
-    /** 34% 以内分辨率缩放：实车建议 80% 以缓解高德地图低帧率卡顿。 */
+    /** 手动降负载时可用的缩放档位；不再是 CT5 默认建议（默认全流 1896×554 铺满）。 */
     const val RECOMMENDED_VIDEO_SCALE_PERCENT = 80
+
+    /**
+     * 超采样请求的安全门控，与 [CarLifeProtocol.vehicleResolutionRequestFor] 同口径：
+     * 单边不超过 4096、像素总量不超过 3840×2160，避免畸形放大把 CarWith 编码器撑爆。
+     */
+    const val SUPERSAMPLE_MAX_DIMENSION = 4_096
+    const val SUPERSAMPLE_MAX_PIXELS = 8_294_400L
+
+    /**
+     * 按整数倍放大车机精确几何，保持宽高比不变（H.264 偶数对齐）。
+     * 用于 CT5 画质超采样：请求 CarWith 高分辨率编码，手机端 GL 线性缩放回
+     * 1896×554 再高质量编码。越界或 factor<=1 时返回 null，调用方回退原始几何。
+     */
+    fun supersampledRequest(
+        width: Int,
+        height: Int,
+        factor: Int,
+    ): Pair<Int, Int>? {
+        if (factor <= 1 || width <= 0 || height <= 0) return null
+        val scaledW = width * factor
+        val scaledH = height * factor
+        if (scaledW !in 2..SUPERSAMPLE_MAX_DIMENSION || scaledH !in 2..SUPERSAMPLE_MAX_DIMENSION) return null
+        if (scaledW.toLong() * scaledH.toLong() > SUPERSAMPLE_MAX_PIXELS) return null
+        val evenW = (scaledW / 2) * 2
+        val evenH = (scaledH / 2) * 2
+        return if (evenW >= 2 && evenH >= 2) evenW to evenH else null
+    }
 
     /**
      * GM Cinemo（CT5 / 别克同平台）未声明即不耐受的 iAP2 初始突发消息。
@@ -113,6 +142,60 @@ object Ct5Profile {
         return SafeAreaInsets(left = 0, top = 0, right = right, bottom = 0)
     }
 
+    /**
+     * CT5 33 英寸环幕屏的异形屏几何模型。
+     *
+     * 与 DroidCar 桌面同口径：
+     * - 投屏画布 = 车机通告的全流 `1896×554`，不是 `safeArea` 的 `1344×474`；
+     * - `safeArea` 只是车机建议的 UI 区（`drawUIOutsideSafeArea=true`），左 / 上 / 下是直边可铺满，
+     *   只有右侧 374px 是曲面斜边，需要逐行避让；
+     * - 桌布 / 地图等背景仍铺满整块画布，只有控件与卡片避开右侧曲面。
+     */
+    data class Ct5CurvedDisplay(
+        val width: Int = DISPLAY_WIDTH,
+        val height: Int = DISPLAY_HEIGHT,
+        val advisoryTop: Int = ADVISORY_SAFE_TOP,
+        val curveMaximum: Int = DISPLAY_WIDTH - ADVISORY_SAFE_LEFT - ADVISORY_SAFE_WIDTH,
+    ) {
+        /** 控件可用内缩：仅右侧，左 / 上 / 下均为 0。 */
+        val controlInsets: SafeAreaInsets
+            get() = SafeAreaInsets(right = curveMaximum)
+
+        /**
+         * 第 [y] 行右侧曲面不可用的宽度（流像素）。
+         * 顶部肩部按四分之一椭圆与斜边混合估计，与 DroidCar `SlopedEdge.rightAt` 同口径；
+         * 顶部为最宽 [curveMaximum]，沿行向下单调收窄，底部约 14% 最大内缩。
+         */
+        fun rightInsetAt(y: Int): Int {
+            val t = ((y - advisoryTop).toDouble() / (height - advisoryTop).coerceAtLeast(1)).coerceIn(0.0, 1.0)
+            val arc = sqrt(t * (2 - t))
+            return ceil(curveMaximum * (1.0 - 0.86 * (0.56 * arc + 0.44 * t))).toInt()
+        }
+
+        /** 给定行与提示高度范围内，右侧曲面所需的最大避让宽度。 */
+        fun rightInsetOver(
+            fromY: Int,
+            toY: Int,
+        ): Int = maxOf(rightInsetAt(fromY), rightInsetAt(toY.coerceAtLeast(fromY)))
+    }
+
+    /**
+     * 仅当 `/info displays[0]` 精确匹配 CT5 主屏与建议 safeArea 时返回异形屏几何；
+     * 其余车型或几何不匹配返回 null，沿用通用逻辑。
+     */
+    fun curvedDisplayFor(
+        info: Map<*, *>?,
+        display: Map<*, *>?,
+    ): Ct5CurvedDisplay? {
+        val insets = safeAreaFor(info, display) ?: return null
+        return Ct5CurvedDisplay(
+            width = DISPLAY_WIDTH,
+            height = DISPLAY_HEIGHT,
+            advisoryTop = ADVISORY_SAFE_TOP,
+            curveMaximum = insets.right,
+        )
+    }
+
     /** 按偶数像素缩放画布，供高德地图卡顿/编码码率偏高时降低手机端负载。 */
     fun scaledVideoSize(
         width: Int,
@@ -161,7 +244,7 @@ object Ct5Profile {
         ),
         LOW_FPS(
             "地图帧率偏低 / 卡顿",
-            "建议使用高德地图车机版，并把视频分辨率调到 80%（1896x554 → 1516x444）。",
+            "画布保持 1896x554 全流铺满；若超采样导致卡顿，可把 ct5_video_supersample 设回 1 走原生透传，再按需在显示面板手动降低缩放。",
         ),
     }
 

@@ -5,6 +5,8 @@ import com.mcarplay.app.airplay.AirPlayNightMode
 import com.mcarplay.app.carlife.CarLifeProtocol
 import com.mcarplay.app.carlife.CarLifeSession
 import com.mcarplay.app.carlife.CarWithVideoNegotiation
+import com.mcarplay.app.compat.Ct5Profile
+import com.mcarplay.app.compat.LiveLabRegistry
 import com.mcarplay.app.compat.ReceiverCompatibility
 import com.mcarplay.app.diagnostics.DiagnosticCode
 import com.mcarplay.app.iap2.Iap2MessageIds
@@ -278,9 +280,36 @@ internal class AttemptMediaStartup {
                         "回退 1920 长边请求 ${negotiation.width}x${negotiation.height}",
                 )
             }
+            // CT5 画质超采样：车机 1896×554 上 CarWith Baseline/CAVLC 透传码流文字略糊，
+            // 单变量请求更高分辨率编码再由手机端线性缩放回精确几何。仅在精确几何路径
+            // 且倍率通过安全门控时生效；CarWith 不采纳时源/流尺寸一致，自动沿用透传。
+            val supersampleFactor =
+                if (client.isCt5A2LL() && negotiation.declareDisableResolutionOption) {
+                    LiveLabRegistry.ct5VideoSupersample
+                } else {
+                    1
+                }
+            val supersampled =
+                Ct5Profile.supersampledRequest(
+                    negotiation.width,
+                    negotiation.height,
+                    supersampleFactor,
+                )
+            val requestGeometry =
+                if (supersampled != null && supersampled != negotiation.width to negotiation.height) {
+                    port.appendLog(
+                        "CARLIFE: CT5 超采样 ×$supersampleFactor —— 请求 CarWith " +
+                            "${supersampled.first}x${supersampled.second} 编码，" +
+                            "手机端缩放回 ${negotiation.width}x${negotiation.height}；" +
+                            "若 CarWith 不采纳则自动沿用透传",
+                    )
+                    supersampled
+                } else {
+                    negotiation.width to negotiation.height
+                }
             val createdCarLife =
                 port.createFormalCarLifeSession(
-                    negotiation.width to negotiation.height,
+                    requestGeometry,
                     negotiation.declareDisableResolutionOption,
                 )
             carLife = createdCarLife

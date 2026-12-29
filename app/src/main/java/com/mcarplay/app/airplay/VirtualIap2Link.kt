@@ -226,6 +226,25 @@ class VirtualIap2Link(
     @Volatile
     var stableDeviceUuid: () -> String? = { null }
 
+    /**
+     * 会话完成后事件通道 marker 重识别（DroidCar CT5 机制融合，2026-12-29）。
+     *
+     * CT5 / GM A2LL 在一次完整控制会话（0x1D00 → MFi → MIB3 突发）之后，仍以 1 Hz
+     * 在事件通道发 `FF 55 02 00 EE 10` marker，要求像蓝牙链路那样重新开链并重跑
+     * identification；当前实现只计数不应答，车机连续发 20 个后于 ~20 s 直接 FIN
+     * 拆掉 AirPlay 控制通道（14:44 现场日志）。打开后连续收到 [EVENT_LINK_MARKER_THRESHOLD]
+     * 个 marker 即重建 iAP2 链路并重跑 identification/MFi/突发，每会话最多
+     * [MAX_SESSION_RESTARTS] 次，重置车机看门狗而不伪造任何协议应答。
+     * 默认 false（仅 CT5 A2LL 由宿主开启），其它车型行为不变。
+     */
+    @Volatile
+    var restartAfterSessionOnMarker: Boolean = false
+
+    /** 会话完成后的 marker 计数（3 s 间隔外重新计数）。 */
+    private var markersAfterSession = 0
+    private var lastSessionMarkerAtMs = 0L
+    private var sessionRestarts = 0
+
     private var mfiPosition = -1
     private var mfiCurrentLength = 0
     private var mfiWindowMillis = 0L
@@ -349,6 +368,69 @@ class VirtualIap2Link(
         drainLocked()
     }
 
+    /**
+     * 会话完成后的 marker = 车机要求重开 iAP2 链路并重识别（CT5 / GM A2LL）。
+     *
+     * 只在「本轮 identification + MFi + 突发已全部完成、链路 NORMAL、出站走控制通道」
+     * 时生效；每会话最多 [MAX_SESSION_RESTARTS] 次，与 DroidCar 的 CT5 处理一致。
+     * 返回 true 表示本次 marker 已被重识别消费，不再走普通 marker 计数。
+     */
+    private fun restartAfterSessionLocked(now: Long): Boolean {
+        if (
+            !restartAfterSessionOnMarker ||
+            !eventLinkArmed ||
+            tunnelWriter() != null ||
+            !mfiFinished ||
+            mib3AuthStage != 4 ||
+            engine.state != Iap2LinkEngine.State.NORMAL ||
+            engine.isDead
+        ) {
+            return false
+        }
+        if (now - lastSessionMarkerAtMs > SESSION_MARKER_GAP_MILLIS) markersAfterSession = 0
+        lastSessionMarkerAtMs = now
+        markersAfterSession++
+        if (markersAfterSession < EVENT_LINK_MARKER_THRESHOLD) return false
+        if (sessionRestarts >= MAX_SESSION_RESTARTS) {
+            if (markersAfterSession == EVENT_LINK_MARKER_THRESHOLD) {
+                log(
+                    "IAPLINK: CT5 会话内 marker 重识别已达上限（$sessionRestarts 次），" +
+                        "不再重建——车机仍在发 marker，等待车机后续动作",
+                )
+            }
+            return false
+        }
+        sessionRestarts++
+        log(
+            "IAPLINK: CT5 会话内 marker 重识别 #$sessionRestarts" +
+                "（连续 $markersAfterSession 个 marker）——重建链路并重跑 identification/MFi/突发",
+        )
+        return restartIdentificationLocked(now)
+    }
+
+    /** 清理旧代际控制会话状态，重建 iAP2 链路并重新 0x1D00 / MFi / 突发。 */
+    private fun restartIdentificationLocked(now: Long): Boolean {
+        markersAfterSession = 0
+        lastSessionMarkerAtMs = 0L
+        mfiFinished = false
+        mfiAuthenticated = false
+        authenticationNotified = false
+        mfiOrder = emptyList()
+        mfiPosition = -1
+        mfiCurrentLength = 0
+        mib3AuthStage = 0
+        mib3Identified = false
+        mib3ControlSessionNotified = false
+        eventCsmStarted = false
+        pendingEchoFlush = false
+        controlSynGaveUp = false
+        controlSynRounds = 1
+        controlSynRoundStartedAtMs = now
+        engine.restartNegotiation(nowMillis())
+        drainLocked()
+        return true
+    }
+
     /** 车机链路字节入口（事件通道 iAPSendMessage 的 data）。 */
     fun onCarBytes(bytes: ByteArray) {
         val sentSequenceAtArrival = engine.sentSequenceAtWireSnapshot()
@@ -362,8 +444,11 @@ class VirtualIap2Link(
                     bytes[1] == 0x55.toByte()
             if (isMarker && tunnelWriter() == null) {
                 if (mib3Armed) {
-                    mib3MarkerIgnores++
                     val now = nowMillis()
+                    // CT5/A2LL：控制会话完成后的 marker 是车机要求重开链并重识别，
+                    // 必须先于普通 marker 计数处理，否则只计不答会在 ~20s 后被 FIN 拆链。
+                    if (restartAfterSessionLocked(now)) return
+                    mib3MarkerIgnores++
                     when (generation) {
                         // 2026-10-23 定谳：**所有代际都必须完成链路协商**。曾按「奥迪忽略
                         // marker」分派（0.1.16/0.1.17），被车主 0.1.17 日志证伪——车机 marker
@@ -887,9 +972,14 @@ class VirtualIap2Link(
             ids.MFI_CERTIFICATE -> {
                 if (csmReassembly == CsmReassembly.PROBING) return
                 if (mib3) {
-                    if (requireMfiResponse && inheritMfiFromRfcomm()) {
-                        // CT5 的 MFi 认证结果经蓝牙 RFCOMM 0xAA03 返回（同一次连接）；
-                        // 不在 WiFi 控制通道重发它从不应答的 20/32/16B 挑战，也不伪造 0xAA05。
+                    // CT5/A2LL 的 WiFi 控制通道是独立于蓝牙 RFCOMM 的新 iAP2 链路：
+                    // 车机在 WiFi 侧 0x1D01 声明了 18 项可收清单（蓝牙侧只有 9 项），
+                    // 必须在这条链路上完成真实的 0xAA02→0xAA03 挑战并发送 0xAA05，
+                    // 才会下发 0x4157/0x4154/0x4170 等订阅；仅沿用 RFCOMM 证据跳过隧道认证
+                    // 会让车机始终不认为会话已认证，约 30s 后 peer_fin。
+                    // RFCOMM 证据只在挑战全部无应答时作为兜底诊断，绝不代替隧道侧认证，
+                    // 也不在未收到真实 0xAA03 时伪造 0xAA05。
+                    if (!ct5DeviceStateBurst && requireMfiResponse && inheritMfiFromRfcomm()) {
                         mfiFinished = true
                         mfiAuthenticated = true
                         mib3AuthStage = 4
@@ -1265,6 +1355,14 @@ class VirtualIap2Link(
          * 取 2 既能避开 MIB3 的一次探测重发，又不会让车机白等太久。
          */
         const val EVENT_LINK_MARKER_THRESHOLD = 2
+
+        /**
+         * CT5/A2LL 会话内重识别参数（与 DroidCar 现场标定一致）：
+         * 相邻 marker 间隔不超过 3 s 才累计，连续 2 个才重开链；每次 AirPlay 会话
+         * 最多重识别 2 次，避免无限重协商把车机栈刷懵。
+         */
+        const val SESSION_MARKER_GAP_MILLIS = 3_000L
+        const val MAX_SESSION_RESTARTS = 2
 
         /**
          * 控制通道协商：每轮多久无进展就重开下一轮，最多几轮。

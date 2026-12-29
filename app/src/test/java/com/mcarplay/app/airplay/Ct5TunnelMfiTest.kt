@@ -47,10 +47,33 @@ class Ct5TunnelMfiTest {
         assertFalse("CT5 不得沿用 RFCOMM 证据跳过挑战", h.logs.any { it.contains("跳过无应答挑战") })
         assertFalse("未收到真实 0xAA03 前不得发 0xAA05", h.controlFrames().map { it.second }.contains(0xAA05))
         assertFalse("未收到真实 0xAA03 前不得发突发", h.logs.any { it.contains("MIB3 突发已发") })
+        assertFalse("未收到真实 0xAA03 前不得自报 WIFI_IAP_MFI_CONFIRMED", h.logs.any { it.contains("WIFI_IAP_MFI_CONFIRMED") })
 
         val onSignature = h.carSends(0xAA03, Iap2Csm.param(0, ByteArray(96)))
         assertTrue("收到真实 0xAA03 后才发 0xAA05，实际=$onSignature", onSignature.contains(0xAA05))
+        assertTrue("必须记录 WIFI_IAP_MFI_CONFIRMED", h.logs.any { it.contains("WIFI_IAP_MFI_CONFIRMED") })
         assertTrue(h.logs.any { it.contains("MIB3 突发已发") })
+    }
+
+    @Test
+    fun ct5WifiSilentChallengesNeverInheritRfcommEvidenceOrBurst() {
+        val h = setup(ct5 = true, inheritFromRfcomm = true)
+        assertEquals(listOf(0xAA02), h.carSends(0xAA01, Iap2Csm.param(0, ByteArray(612))))
+        assertTrue("RFCOMM 证据应仅作诊断留痕", h.logs.any { it.contains("RFCOMM_MFI_CONFIRMED") })
+
+        // 依次耗尽 20B / 32B / 16B 三档静默窗口（6s / 3s / 3s）
+        h.advanceClock(6_001)
+        h.exchange()
+        h.advanceClock(3_001)
+        h.exchange()
+        h.advanceClock(3_001)
+        h.exchange()
+
+        assertTrue("必须记录 WIFI_IAP_MFI_SILENT", h.logs.any { it.contains("WIFI_IAP_MFI_SILENT") })
+        assertFalse("不得自报 WIFI_IAP_MFI_CONFIRMED", h.logs.any { it.contains("WIFI_IAP_MFI_CONFIRMED") })
+        assertFalse("无本链路 0xAA03 不得发 0xAA05", h.controlFrames().map { it.second }.contains(0xAA05))
+        assertFalse("无本链路 0xAA03 不得发 0x4E0C", h.controlFrames().map { it.second }.contains(0x4E0C))
+        assertFalse("不得发起认证后 MIB3 突发", h.logs.any { it.contains("MIB3 突发已发") })
     }
 
     @Test

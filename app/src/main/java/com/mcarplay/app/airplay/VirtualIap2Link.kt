@@ -692,10 +692,16 @@ class VirtualIap2Link(
             if (requireMfiResponse) {
                 mfiFinished = true
                 mib3AuthStage = 4
-                if (inheritMfiFromRfcomm()) {
-                    // 认证证据来自蓝牙 RFCOMM 的 0xAA03（已核验签名载荷），隧道侧不伪造 0xAA05。
+                val rfcommEvidence = inheritMfiFromRfcomm()
+                log(
+                    "IAPLINK: MFi 证据 RFCOMM_MFI_CONFIRMED=$rfcommEvidence" +
+                        "——WIFI_IAP_MFI_SILENT（隧道 ${mfiOrder.joinToString("/")}B 挑战全部无应答）",
+                )
+                // CT5/A2LL：RFCOMM 的 0xAA03 只是诊断证据，不能让 Wi-Fi 虚拟链路进入认证成功状态，
+                // 更不能发送认证后的 0x4E0C / MIB3 突发；非 CT5 保留既有 RFCOMM 沿用兼容路径。
+                if (rfcommEvidence && !ct5DeviceStateBurst) {
                     mfiAuthenticated = true
-                    log("IAPLINK: 隧道 MFi 挑战全部无应答——沿用 RFCOMM 0xaa03 已确认认证，不发 0xaa05")
+                    log("IAPLINK: 非 CT5 隧道 MFi 挑战全部无应答——沿用 RFCOMM 0xaa03 已确认认证，不发 0xaa05")
                     if (!authenticationNotified) {
                         authenticationNotified = true
                         onAuthenticationComplete?.invoke()
@@ -703,8 +709,9 @@ class VirtualIap2Link(
                     sendMib3BurstLocked()
                 } else {
                     log(
-                        "IAPLINK: 隧道 MFi 挑战全部无应答——无有效 0xaa03 且无 RFCOMM 认证证据，" +
-                            "不发 0xaa05、不标记认证成功、不发起 MIB3 突发",
+                        "IAPLINK: WIFI_IAP_MFI_SILENT——无本链路有效 0xaa03，" +
+                            "不发 0xaa05、不标记认证成功、不发起 MIB3 突发" +
+                            if (ct5DeviceStateBurst) "（CT5/A2LL：RFCOMM_MFI_CONFIRMED 仅作诊断证据）" else "",
                     )
                 }
                 return
@@ -977,13 +984,15 @@ class VirtualIap2Link(
                     // 必须在这条链路上完成真实的 0xAA02→0xAA03 挑战并发送 0xAA05，
                     // 才会下发 0x4157/0x4154/0x4170 等订阅；仅沿用 RFCOMM 证据跳过隧道认证
                     // 会让车机始终不认为会话已认证，约 30s 后 peer_fin。
-                    // RFCOMM 证据只在挑战全部无应答时作为兜底诊断，绝不代替隧道侧认证，
-                    // 也不在未收到真实 0xAA03 时伪造 0xAA05。
+                    // RFCOMM 证据只作为诊断证据，绝不代替隧道侧认证，也不在未收到真实 0xAA03 时伪造 0xAA05。
+                    if (ct5DeviceStateBurst && requireMfiResponse && inheritMfiFromRfcomm()) {
+                        log("IAPLINK: 诊断证据 RFCOMM_MFI_CONFIRMED——蓝牙 RFCOMM 已确认，但不代替 Wi-Fi 链路认证")
+                    }
                     if (!ct5DeviceStateBurst && requireMfiResponse && inheritMfiFromRfcomm()) {
                         mfiFinished = true
                         mfiAuthenticated = true
                         mib3AuthStage = 4
-                        log("IAPLINK: 隧道 MFi 沿用 RFCOMM 0xaa03 已确认认证——跳过无应答挑战，不发 0xaa05")
+                        log("IAPLINK: 非 CT5 隧道 MFi 沿用 RFCOMM 0xaa03 已确认认证——跳过无应答挑战，不发 0xaa05")
                         if (!authenticationNotified) {
                             authenticationNotified = true
                             onAuthenticationComplete?.invoke()
@@ -1024,9 +1033,10 @@ class VirtualIap2Link(
                         return
                     }
                     if (requireMfiResponse && !hasMfiResponsePayload(frame.body)) {
-                        log("IAPLINK: 隧道收到 0xaa03 但缺少完整签名载荷——不标记认证成功，不发 0xaa05")
+                        log("IAPLINK: WIFI_IAP_MFI_SILENT——隧道收到 0xaa03 但缺少完整签名载荷，不标记认证成功，不发 0xaa05")
                         return
                     }
+                    log("IAPLINK: WIFI_IAP_MFI_CONFIRMED（本链路 0xaa03 签名 ${frame.body.size}B）")
                     val succeededLength = mfiCurrentLength
                     val remembered = succeededLength > 0 && mfiPosition == 0
                     if (remembered) {
@@ -1179,6 +1189,12 @@ class VirtualIap2Link(
      * 重新编码极易走样（对照 AADisplay WifiIap2Link 的 Frida 常量）。
      */
     private fun sendMib3BurstLocked() {
+        // CT5/A2LL 的最后一道防线：只有本 Wi-Fi 链路收到有效 0xAA03 并完成 0xAA05 才允许突发；
+        // RFCOMM_MFI_CONFIRMED 仅作诊断，不得越过这道门发送 0x4E0C / MIB3 初始化突发。
+        if (ct5DeviceStateBurst && !mfiAuthenticated) {
+            log("IAPLINK: WIFI_IAP_MFI_SILENT——CT5/A2LL 未完成本链路 0xAA03→0xAA05，拒绝发送认证后 MIB3 突发")
+            return
+        }
         // CT5 的 0x4E0C 在 RFCOMM 问候里是蓝牙 MAC 派生的确定性 UUID；WiFi 控制通道
         // 若改发随机 UUID，车机会把两条链路识别成不同设备。其余 MIB3 车机沿用随机会话标识。
         val sessionId =

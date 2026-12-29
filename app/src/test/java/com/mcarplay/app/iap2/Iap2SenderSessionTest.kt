@@ -503,6 +503,50 @@ class Iap2SenderSessionTest {
         }
     }
 
+    /**
+     * P0：CT5 严格 MFi 下，车机未回有效 0xAA03 时不得发 0xAA05，
+     * 也不得记录 RFCOMM 认证证据或标记 IAP2_AUTHENTICATED。
+     */
+    @Test
+    fun ct5StrictMfiNeverSelfReportsAa05WithoutAa03Signature() {
+        val logs = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val pair = InMemoryStreamPair()
+        val phoneChannel = Iap2LinkChannel(pair.sideA, name = "phone-ct5-strict-mfi")
+        val accessoryChannel = Iap2LinkChannel(pair.sideB, name = "accessory-ct5-strict-mfi")
+        val accessory =
+            MockAccessory(
+                accessoryChannel,
+                shape = MockAccessory.Shape.CT5_NEW_PROTOCOL,
+                reportedModel = "A2LL",
+                reportedManufacturer = "General Motors",
+                suppressMfiResponse = true,
+            )
+        val accessoryThread = Thread({ accessory.run() }, "mock-accessory-ct5-strict-mfi").apply { isDaemon = true }
+        accessoryThread.start()
+        val session =
+            Iap2SenderSession(
+                phoneChannel,
+                log = { logs += it },
+                bluetoothMac = "34:86:DA:86:BB:96",
+                deviceName = "test-device",
+            )
+        try {
+            session.run(timeoutMillis = 8_000L)
+            org.junit.Assert.fail("未收到 0xAA03 时 CT5 会话不得成功")
+        } catch (expected: java.io.IOException) {
+            assertTrue(
+                "失败原因应明确指向缺少 0xAA03 应答；实际=${expected.message}",
+                expected.message?.let { it.contains("MFi") && (it.contains("0xaa03") || it.contains("应答")) } == true,
+            )
+        } finally {
+            phoneChannel.close()
+            accessoryChannel.close()
+        }
+        assertFalse("未收到 0xAA03 不得发送 0xAA05", logs.any { it.contains("tx=0xaa05") })
+        assertFalse("未收到 0xAA03 不得标记 IAP2_AUTHENTICATED", logs.any { it.contains("IAP2_AUTHENTICATED") })
+        assertFalse("未收到 0xAA03 不得记录 RFCOMM 认证证据", RfcommMfiEvidence.confirmed)
+    }
+
     /** 运行一轮 CT5 A2LL 模拟会话，收集日志与晚到端点回调。 */
     private fun runCt5Session(
         logs: MutableList<String>,
@@ -1638,6 +1682,8 @@ class Iap2SenderSessionTest {
          */
         private val startSessionDuringHidWait: Boolean = false,
         private val closeAfterMfiChallenge: Boolean = false,
+        /** 收到 0xAA02 后不回 0xAA03（模拟 CT5 WiFi 隧道静默 / RFCOMM MFi 失败）。 */
+        private val suppressMfiResponse: Boolean = false,
         private val reportedName: String? = null,
         private val reportedModel: String? = null,
         private val reportedManufacturer: String? = null,
@@ -1747,6 +1793,11 @@ class Iap2SenderSessionTest {
                     .value.size
             if (closeAfterMfiChallenge) {
                 channel.close()
+                return
+            }
+            if (suppressMfiResponse) {
+                // 保持链路存活但全程静默，让发送端走满严格 MFi 超时判定
+                recvFrame(10_000L)
                 return
             }
             send(Iap2MessageIds.MFI_RESPONSE, Iap2Csm.param(0, ByteArray(70) { (it * 7).toByte() }))

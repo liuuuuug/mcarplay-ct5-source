@@ -56,6 +56,7 @@ import com.mcarplay.app.carlife.CarLifeProtocol
 import com.mcarplay.app.carlife.CarLifeSession
 import com.mcarplay.app.carlife.CarLifeSessionRegistry
 import com.mcarplay.app.compat.CompatibilityPrefs
+import com.mcarplay.app.compat.Ct5Profile
 import com.mcarplay.app.compat.ReceiverCompatibility
 import com.mcarplay.app.compat.ReceiverDetectionRuntime
 import com.mcarplay.app.compat.ReceiverObservation
@@ -71,6 +72,7 @@ import com.mcarplay.app.diagnostics.DiagnosticCode
 import com.mcarplay.app.diagnostics.StreamEnvironment
 import com.mcarplay.app.i18n.AppLanguage
 import com.mcarplay.app.iap2.Iap2SenderSession
+import com.mcarplay.app.iap2.RfcommMfiEvidence
 import com.mcarplay.app.iap2.ReceiverProfile
 import com.mcarplay.app.iap2.WifiCredentialCache
 import com.mcarplay.app.iap2.WifiCredentialSource
@@ -3948,8 +3950,16 @@ object SessionController {
         effectiveEndpoint: Iap2SenderSession.CarPlayEndpoint,
         onMilestone: (ConnectionMilestone, String) -> Unit,
         usb: UsbMediaEndpoint? = null,
-    ): AirPlayClient =
-        AirPlayClient(
+    ): AirPlayClient {
+        // 2026-12-29 CT5：MFi 认证结果由蓝牙 RFCOMM 0xAA03 返回，WiFi 控制通道不发伪造
+        // 0xAA05；0x4E0D 与确定性设备 UUID 与 RFCOMM 问候保持一致，避免车机把两条链路
+        // 当成不同设备、因缺少订阅在 RECORD 后 21~22s 关闭视频数据口。
+        val ct5A2ll =
+            Ct5Profile.isCadillacA2LL(
+                effectiveEndpoint.receiverSignals.manufacturer,
+                effectiveEndpoint.receiverSignals.model,
+            ) || VehiclePresetRuntime.current.name == "CADILLAC_CT5_A2LL"
+        return AirPlayClient(
             effectiveEndpoint,
             log = { line -> appendLog(line) },
             context = attempt.input.context.applicationContext,
@@ -3986,6 +3996,10 @@ object SessionController {
                 } else {
                     null
                 },
+            requireMfiResponse = ct5A2ll,
+            inheritMfiFromRfcomm = { RfcommMfiEvidence.isFresh() },
+            ct5DeviceStateBurst = ct5A2ll,
+            stableDeviceUuid = { RfcommMfiEvidence.deviceUuid },
         ).also { created ->
             created.onControlChannelClosed = { retryBufferedInvite(created) }
             created.onMilestone = onMilestone
@@ -4001,6 +4015,7 @@ object SessionController {
                 scheduleModesReclaim(created)
             }
         }
+    }
 
     /** BT 会话交接点：拿到 0x5703/0x4301 后两条路径流程一致——绑 WiFi → AirPlay 配对 → SETUP → 推流。 */
     private fun onCarPlayEndpoint(
@@ -4826,6 +4841,14 @@ object SessionController {
                                                         if (usb != null) {
                                                             finishUsbMediaBench(usb, DiagnosticCode.VIDEO_CLOSED)
                                                         }
+                                                    }
+
+                                                    override fun recoverScreenStreamOnly(): Boolean {
+                                                        val recover = streamPipeline.recoveryOrNull() ?: return false
+                                                        appendLog("VIDEO: 仅视频数据口关闭，控制/音频仍健康——尝试重建主屏流，保留整条会话")
+                                                        val result = recover()
+                                                        appendLog("VIDEO: 单通道恢复结果=$result")
+                                                        return result == ScreenRecoveryResult.RESTORED
                                                     }
 
                                                     override fun onScreenStreamEndedOnSameNetwork(

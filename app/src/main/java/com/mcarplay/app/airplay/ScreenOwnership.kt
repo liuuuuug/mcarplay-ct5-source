@@ -95,6 +95,12 @@ internal class ScreenOwnership<C : Any>(
                 ) {
                     return@reclaim
                 }
+                // 车机当前持有主屏时重申只会把「车机持有」再确认一遍，延长其占用并诱发
+                // 视频数据口在长暂停后被车机关闭；资源重申只在主屏确实归手机时有意义。
+                if (!clients.phoneOwnsScreen(client)) {
+                    log("AIRPLAY: modesChanged 资源重申跳过（当前主屏归车机，不重申车机持有）")
+                    continue
+                }
                 if (!clients.assertModes(client, releaseScreen = false, expectedEpoch = connectionGeneration)) return@reclaim
                 log("AIRPLAY: modesChanged 资源重申（burst 后 +${atMs / 1000}s，AADisplay r17 时序）")
             }

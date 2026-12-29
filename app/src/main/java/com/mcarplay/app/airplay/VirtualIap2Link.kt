@@ -203,11 +203,35 @@ class VirtualIap2Link(
      */
     @Volatile
     var pinnedMfiLength: Int? = null
+
+    /**
+     * 2026-12-29 CT5 诊断：要求本虚拟链路真正收到有效 0xAA03 才允许发 0xAA05 / 标记认证成功。
+     * CT5 的 MFi 签名只走蓝牙 RFCOMM（0xAA02 32B → 0xAA03 68B），WiFi 控制通道三轮挑战
+     * 20/32/16B 全静默；旧实现把「挑战发送成功」当认证成功，直接发 0xAA05 并触发 MIB3
+     * 突发，车机始终无订阅，RECORD 后 21~22s 固定关闭视频数据口。默认 false 保留其它
+     * 车型的既有兼容行为，由宿主按车型策略开启。
+     */
+    @Volatile
+    var requireMfiResponse: Boolean = false
+
+    /** 同一会话的蓝牙 RFCOMM 是否已收到有效 0xAA03（真实认证证据）。 */
+    @Volatile
+    var inheritMfiFromRfcomm: () -> Boolean = { false }
+
+    /** CT5 隧道侧设备状态问候补齐 0x4E0D，并使用与 RFCOMM 一致的确定性设备 UUID。 */
+    @Volatile
+    var ct5DeviceStateBurst: Boolean = false
+
+    /** 与 RFCOMM 0x4E0C 一致的确定性设备 UUID（由本机蓝牙 MAC 派生）。 */
+    @Volatile
+    var stableDeviceUuid: () -> String? = { null }
+
     private var mfiPosition = -1
     private var mfiCurrentLength = 0
     private var mfiWindowMillis = 0L
     private var mfiChallengeSentAtMs = 0L
     private var mfiFinished = false
+    private var mfiAuthenticated = false
     private var authenticationNotified = false
 
     init {
@@ -580,6 +604,26 @@ class VirtualIap2Link(
             }
         }
         if (mfiPosition >= mfiOrder.size) {
+            if (requireMfiResponse) {
+                mfiFinished = true
+                mib3AuthStage = 4
+                if (inheritMfiFromRfcomm()) {
+                    // 认证证据来自蓝牙 RFCOMM 的 0xAA03（已核验签名载荷），隧道侧不伪造 0xAA05。
+                    mfiAuthenticated = true
+                    log("IAPLINK: 隧道 MFi 挑战全部无应答——沿用 RFCOMM 0xaa03 已确认认证，不发 0xaa05")
+                    if (!authenticationNotified) {
+                        authenticationNotified = true
+                        onAuthenticationComplete?.invoke()
+                    }
+                    sendMib3BurstLocked()
+                } else {
+                    log(
+                        "IAPLINK: 隧道 MFi 挑战全部无应答——无有效 0xaa03 且无 RFCOMM 认证证据，" +
+                            "不发 0xaa05、不标记认证成功、不发起 MIB3 突发",
+                    )
+                }
+                return
+            }
             log("IAPLINK: 隧道 MFi 挑战全部无应答——跳过校验直接 0xaa05（由车机后续行为判定）")
             mfiFinished = true
             mib3AuthStage = 4
@@ -843,6 +887,20 @@ class VirtualIap2Link(
             ids.MFI_CERTIFICATE -> {
                 if (csmReassembly == CsmReassembly.PROBING) return
                 if (mib3) {
+                    if (requireMfiResponse && inheritMfiFromRfcomm()) {
+                        // CT5 的 MFi 认证结果经蓝牙 RFCOMM 0xAA03 返回（同一次连接）；
+                        // 不在 WiFi 控制通道重发它从不应答的 20/32/16B 挑战，也不伪造 0xAA05。
+                        mfiFinished = true
+                        mfiAuthenticated = true
+                        mib3AuthStage = 4
+                        log("IAPLINK: 隧道 MFi 沿用 RFCOMM 0xaa03 已确认认证——跳过无应答挑战，不发 0xaa05")
+                        if (!authenticationNotified) {
+                            authenticationNotified = true
+                            onAuthenticationComplete?.invoke()
+                        }
+                        sendMib3BurstLocked()
+                        return
+                    }
                     // 长度按车机记忆（冷启动 20B 优先，Frida 真机值；详见 startNextMfiChallengeLocked）
                     startNextMfiChallengeLocked()
                 } else {
@@ -875,6 +933,10 @@ class VirtualIap2Link(
                         engine.feedEof()
                         return
                     }
+                    if (requireMfiResponse && !hasMfiResponsePayload(frame.body)) {
+                        log("IAPLINK: 隧道收到 0xaa03 但缺少完整签名载荷——不标记认证成功，不发 0xaa05")
+                        return
+                    }
                     val succeededLength = mfiCurrentLength
                     val remembered = succeededLength > 0 && mfiPosition == 0
                     if (remembered) {
@@ -886,7 +948,9 @@ class VirtualIap2Link(
                     )
                     mfiCurrentLength = 0
                     mfiFinished = true
+                    mfiAuthenticated = true
                 }
+                if (mib3 && requireMfiResponse && !mfiAuthenticated) return
                 sendCsmLocked(ids.MFI_AUTHENTICATION_SUCCEEDED)
                 if (challenged && !authenticationNotified) {
                     authenticationNotified = true
@@ -1025,9 +1089,17 @@ class VirtualIap2Link(
      * 重新编码极易走样（对照 AADisplay WifiIap2Link 的 Frida 常量）。
      */
     private fun sendMib3BurstLocked() {
+        // CT5 的 0x4E0C 在 RFCOMM 问候里是蓝牙 MAC 派生的确定性 UUID；WiFi 控制通道
+        // 若改发随机 UUID，车机会把两条链路识别成不同设备。其余 MIB3 车机沿用随机会话标识。
         val sessionId =
-            mib3WirelessSessionId ?: UUID.randomUUID().toString().uppercase().also {
-                mib3WirelessSessionId = it
+            if (ct5DeviceStateBurst) {
+                stableDeviceUuid()?.takeIf { it.isNotBlank() }
+                    ?: mib3WirelessSessionId
+                    ?: UUID.randomUUID().toString().uppercase().also { mib3WirelessSessionId = it }
+            } else {
+                mib3WirelessSessionId ?: UUID.randomUUID().toString().uppercase().also {
+                    mib3WirelessSessionId = it
+                }
             }
         sendCsmLocked(
             DEVICE_UUID_OR_SESSION,
@@ -1042,9 +1114,14 @@ class VirtualIap2Link(
         } else {
             sendCsmLocked(AUX_STATUS_NOTIFICATION, Iap2Csm.param(0x0006, ByteArray(0)))
         }
+        // CT5 0x1D01 可收清单未列 0x4E0D，但 RFCOMM 实车日志证明必须发 0x4E0D 才会推进
+        // 0x4300→0x4301；隧道侧补齐，顺序与 RFCOMM 问候一致（0x4E0D→0x4E0A→0x4E09→0x4E0B→0x4E0C）。
+        if (ct5DeviceStateBurst) {
+            sendCsmLocked(Iap2MessageIds.WIRELESS_CARPLAY_UPDATE, Iap2Csm.u8(0, 1))
+        }
         sendCsmLocked(
             DEVICE_LANGUAGE,
-            Iap2Csm.param(0, "zh".toByteArray(Charsets.UTF_8)),
+            Iap2Csm.param(0, (if (ct5DeviceStateBurst) "zh-CN" else "zh").toByteArray(Charsets.UTF_8)),
         )
         sendCsmLocked(DEVICE_TIME, mib3DeviceTimeParams())
         sendCsmLocked(
@@ -1056,7 +1133,13 @@ class VirtualIap2Link(
             sendRawCsmLocked(MIB3_GPRMC_DATA_STATUS)
         }
         mib3Subscriptions.arm(nowMillis())
-        log("IAPLINK: MIB3 突发已发（会话标识 $sessionId）——等待车机订阅")
+        val deliveryNote =
+            if (ct5DeviceStateBurst) {
+                "；RTSP 200 OK 仅代表 iAPSendMessage 已投递，不代表车机已订阅或功能协商成功"
+            } else {
+                ""
+            }
+        log("IAPLINK: MIB3 突发已发（会话标识 $sessionId）——等待车机订阅$deliveryNote")
         if (!mib3ControlSessionNotified) {
             mib3ControlSessionNotified = true
             onControlSessionComplete?.invoke()
@@ -1198,6 +1281,15 @@ class VirtualIap2Link(
          * param 1 = 真正的 HID 报文（如 `04` = 下一首）。取错参数号等于所有按键都解码成「无」。
          */
         const val HID_REPORT_DATA_PARAM = 1
+
+        /** 0xAA03 签名帧必须完整消费单个 TLV（参数 0 非空），否则不算有效认证应答。 */
+        internal fun hasMfiResponsePayload(body: ByteArray): Boolean {
+            val params = Iap2Csm.parseParams(body)
+            return params.size == 1 &&
+                params[0].id == 0 &&
+                params[0].value.isNotEmpty() &&
+                4 + params[0].value.size == body.size
+        }
 
         /** 参数明细只打前几帧（之后每帧都会触发按键动作，日志已足够）。 */
         const val HID_REPORT_VERBOSE_FRAMES = 8

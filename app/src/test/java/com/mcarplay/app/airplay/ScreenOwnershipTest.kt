@@ -792,6 +792,17 @@ class ScreenOwnershipTest {
     }
 
     @Test
+    fun reclaimSkipsAssertWhenCarOwnsScreen() {
+        val r = Rig()
+        r.client.ownsScreen = false
+        r.scheduling.time = 1_000L
+        r.ownership.scheduleModesReclaim(r.client)
+        r.scheduling.runBackground("modes-reclaim")
+        assertEquals("主屏归车机时不重申车机持有", 0, r.client.assertCalls.size)
+        assertTrue(r.logs.any { it.contains("资源重申跳过（当前主屏归车机") })
+    }
+
+    @Test
     fun reclaimStopsAfterFailedAssert() {
         val r = Rig()
         r.client.plainResult = false

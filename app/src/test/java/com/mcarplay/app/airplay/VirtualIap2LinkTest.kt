@@ -535,4 +535,54 @@ class VirtualIap2LinkTest {
         val report = VirtualIap2Link.hidReportFromParams(Iap2Csm.parseParams(body))
         assertEquals(listOf<Byte>(0x08), report?.toList())
     }
+
+    /** 2026-12-29 CT5：隧道三轮挑战全静默且无 RFCOMM 认证证据时，绝不伪造 0xAA05。 */
+    @Test
+    fun strictMfiNeverSelfReportsAa05WithoutResponseOrRfcommEvidence() {
+        val h = Harness()
+        h.link.requireMfiResponse = true
+        h.link.inheritMfiFromRfcomm = { false }
+        h.link.armMib3()
+        h.car.start(0)
+        h.exchangeUntilNormal()
+        h.carSends(0x1D01, Iap2Csm.string(0, "CadillacCar") + Iap2Csm.string(1, "A2LL"))
+        h.carSends(0xAA01, Iap2Csm.param(0, ByteArray(612)))
+        assertEquals(listOf(20), h.challengeLengths())
+
+        h.clock += 8_000
+        h.link.onCarBytes(Iap2LinkEngine.MARKER)
+        h.exchange()
+        h.clock += 8_000
+        h.link.onCarBytes(Iap2LinkEngine.MARKER)
+        h.exchange()
+
+        val ids = h.controlFrames().map { it.second }
+        assertFalse("不得在零应答时发 0xAA05", 0xAA05 in ids)
+        assertFalse("未认证不得发起 MIB3 设备状态突发", 0x4E0C in ids)
+    }
+
+    /** 2026-12-29 CT5：RFCOMM 0xAA03 已确认认证时，隧道不重发无应答挑战/0xAA05，并补齐 0x4E0D 与稳定 UUID。 */
+    @Test
+    fun strictMfiInheritsRfcommEvidenceAndSendsCt5DeviceStateBurst() {
+        val h = Harness()
+        h.link.requireMfiResponse = true
+        h.link.inheritMfiFromRfcomm = { true }
+        h.link.ct5DeviceStateBurst = true
+        h.link.stableDeviceUuid = { "45B5E4A5-D67A-30D2-8663-83B5EC462609" }
+        h.link.armMib3()
+        h.car.start(0)
+        h.exchangeUntilNormal()
+        h.carSends(0x1D01, Iap2Csm.string(0, "CadillacCar") + Iap2Csm.string(1, "A2LL"))
+        val ids = h.carSends(0xAA01, Iap2Csm.param(0, ByteArray(612)))
+
+        assertEquals("不应重发它从不应答的 0xAA02", emptyList<Int>(), h.challengeLengths())
+        assertFalse("不得伪造隧道侧 0xAA05", 0xAA05 in ids)
+        assertTrue("必须补齐 0x4E0D", 0x4E0D in ids)
+        assertTrue("必须发 0x4E0C", 0x4E0C in ids)
+        val uuidFrame = h.controlFrames().first { it.second == 0x4E0C }
+        assertTrue(
+            "0x4E0C 必须使用与 RFCOMM 一致的确定性 UUID",
+            String(uuidFrame.first, Charsets.UTF_8).contains("45B5E4A5-D67A-30D2-8663-83B5EC462609"),
+        )
+    }
 }

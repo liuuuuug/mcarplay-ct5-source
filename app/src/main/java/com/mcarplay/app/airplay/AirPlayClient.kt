@@ -20,6 +20,7 @@ import com.mcarplay.app.diagnostics.ConnectionMilestone
 import com.mcarplay.app.iap2.Iap2Csm
 import com.mcarplay.app.iap2.Iap2MessageIds
 import com.mcarplay.app.iap2.Iap2SenderSession
+import com.mcarplay.app.iap2.RfcommMfiEvidence
 import com.mcarplay.app.iap2.ReceiverProfile
 import com.mcarplay.app.net.EndpointHosts
 import com.mcarplay.app.net.TcpLiveness
@@ -117,6 +118,15 @@ class AirPlayClient(
     private val detecting: Boolean = false,
     /** 用户明确启动所形成的一次性主屏接管意图租约；首个 modesChanged 成功后才确认消费。 */
     private val explicitStartScreenClaim: ExplicitStartScreenClaim.Lease? = null,
+    /**
+     * 2026-12-29 CT5 MFi 认证证据注入：要求虚拟链路收到有效 0xAA03 才发 0xAA05；
+     * 若同一会话的蓝牙 RFCOMM 已收到 0xAA03，则沿用该认证事实，不在 WiFi 控制通道
+     * 重发无应答挑战、不伪造 0xAA05。
+     */
+    private val requireMfiResponse: Boolean = false,
+    private val inheritMfiFromRfcomm: () -> Boolean = { false },
+    private val ct5DeviceStateBurst: Boolean = false,
+    private val stableDeviceUuid: () -> String? = { null },
 ) {
     internal val explicitStartScreenClaimLease: ExplicitStartScreenClaim.Lease?
         get() = explicitStartScreenClaim
@@ -1134,7 +1144,18 @@ class AirPlayClient(
                 .takeIf { it > 0 }
                 ?.let { "RECORD→断链=${SystemClock.elapsedRealtime() - it}ms" }
                 ?: "RECORD 未完成"
-        return "SESSION: 断链归因 首发控制通道=$cause | $lifetime | 车机认可度 $ack | $mib3"
+        val mfi =
+            if (RfcommMfiEvidence.isFresh()) {
+                "RFCOMM_0xAA03_CONFIRMED(${RfcommMfiEvidence.challengeLength}B)"
+            } else {
+                "RFCOMM_MFI_UNCONFIRMED"
+            }
+        val pair = if (cipher != null) "PAIR_VERIFY=OK" else "PAIR_VERIFY=NONE"
+        val setup = "SETUP=${if (sessionSetupAccepted) "OK" else "NO"} RECORD=${if (recordAccepted) "OK" else "NO"}"
+        val modes = "modes=${modes.describe()} changeModes=${eventCommandCounts["changeModes"] ?: 0}"
+        // P4 验收口径：单条结算线把认证、配对、RTSP、模式仲裁、首发断因与订阅一起留痕；
+        // 视频暂停/恢复时刻与最后有效 IDR 由 VideoSender 逐条落日志。
+        return "SESSION: 断链归因 首发控制通道=$cause | $lifetime | MFi=$mfi | $pair | $setup | $modes | 车机认可度 $ack | $mib3"
     }
 
     /** close() 内取的 MIB3 订阅汇总缓存（在 link 还存活时填充）。 */
@@ -2335,6 +2356,10 @@ class AirPlayClient(
                             ) ||
                             VehiclePresetRuntime.current == VehiclePreset.CADILLAC_CT5_A2LL
                         created.pinnedMfiLength = receiverCompatibility().pinnedMfiChallengeLength
+                        created.requireMfiResponse = requireMfiResponse
+                        created.inheritMfiFromRfcomm = inheritMfiFromRfcomm
+                        created.ct5DeviceStateBurst = ct5DeviceStateBurst
+                        created.stableDeviceUuid = stableDeviceUuid
                         created.onMediaKey = { keyCode ->
                             if (iapLink === created && isSessionAlive(epoch)) onMediaKey?.invoke(keyCode)
                         }

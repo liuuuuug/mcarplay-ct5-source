@@ -239,10 +239,15 @@ class CarLifeSession(
 
     fun requestKeyFrame(): Boolean {
         if (stateMachine.state != CarLifeStateMachine.State.VIDEO_RUNNING) return false
-        return sendCommand(
-            CarLifeProtocol.VIDEO_ENCODER_RESET,
-            ByteArray(0),
-        )
+        val sent =
+            sendCommand(
+                CarLifeProtocol.VIDEO_ENCODER_RESET,
+                ByteArray(0),
+            )
+        // P4 验收：把「关键帧请求是否真正传达到 CarWith」落成可核对日志，
+        // 不再只依赖上层「已提交」推断（sendCommand 无成功日志）。
+        log("CARLIFE: TX 0x${CarLifeProtocol.VIDEO_ENCODER_RESET.toString(16)} (VIDEO_ENCODER_RESET) 0B ok=$sent")
+        return sent
     }
 
     /**

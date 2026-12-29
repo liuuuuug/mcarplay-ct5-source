@@ -1,6 +1,7 @@
 package com.mcarplay.app.iap2
 
 import com.mcarplay.app.compat.Ct5Iap2Timing
+import com.mcarplay.app.compat.Ct5Profile
 import com.mcarplay.app.compat.LiveLabRegistry
 import com.mcarplay.app.compat.ReceiverCompatibility
 import com.mcarplay.app.compat.ReceiverFingerprint
@@ -116,7 +117,11 @@ class Iap2SenderSession(
     /** 有新邀请但尚无法安全关联当前链路时，保活交由主控请求用户确认。 */
     private val unverifiedInvitePending: () -> Boolean = { false },
     private val notificationIdempotence: Boolean = Iap2Notifications.IDEMPOTENCE_ENABLED,
+    /** 要求车机真实回 0xAA03 才允许发 0xAA05 / 标记认证成功（默认按车型策略开启）。 */
+    private val mfiRequireResponse: Boolean = false,
 ) {
+    @Volatile
+    var requireMfiResponse: Boolean = mfiRequireResponse
     /** 从 0x5703 + 0x4301 解析出的接收端信息。 */
     data class CarPlayEndpoint(
         val ssid: String,
@@ -371,6 +376,7 @@ class Iap2SenderSession(
         allowIdentificationDowngrade: Boolean = false,
     ): CarPlayEndpoint {
         val deadline = System.nanoTime() + timeoutMillis * 1_000_000L
+        RfcommMfiEvidence.clear()
         if (!channel.awaitReady(remainingMillis(deadline))) {
             throw IOException("iAP2 链路协商超时")
         }
@@ -1124,6 +1130,7 @@ class Iap2SenderSession(
                 if (gotResponse || gotFailure) break
             }
             if (gotResponse) {
+                lastMfiChallengeLength = size
                 // 多档共用连接时，迟到应答可能属于上一档；无可靠归属就不训练成功参数。
                 if (position == 0) receiverKey?.let { MfiLengthMemory.recordSuccess(context, it, size) }
                 return MfiOutcome.CONFIRMED
@@ -1146,6 +1153,11 @@ class Iap2SenderSession(
     /** 本轮 MFi 挑战的真实结果（供诊断读取，null = 尚未走到挑战阶段）。 */
     @Volatile
     internal var lastMfiOutcome: MfiOutcome? = null
+        private set
+
+    /** 收到有效 0xAA03 时对应的挑战长度（供认证证据记录）。 */
+    @Volatile
+    internal var lastMfiChallengeLength: Int = 0
         private set
 
     /** 设备状态问候只发一次；[force] = true 时再发一轮（0x5703 等待期间的补救）。 */
@@ -1385,6 +1397,13 @@ class Iap2SenderSession(
         if (rejected != null && !hasMfiPayload(certificate)) throw IOException("iAP2 识别降级后未收到有效的 0xaa01 证书载荷")
         log("iap2 rx=0xaa01 certificate bytes=${certificate.body.size}（跳过校验）")
         val pinnedLength = receiverPolicy.pinnedMfiChallengeLength
+        // 2026-12-29 CT5 诊断：默认认证门槛为「车机真实回 0xAA03」，禁止把 0xAA02 发送成功
+        // 当认证成功。CT5 的 0xAA03 确实在 RFCOMM 上返回（32B 挑战 → 68B 签名），因此严格
+        // 模式不会破坏已成功的 CT5 兼容逻辑；其余车机沿用原有兼容策略，避免误伤。
+        val ct5StrictMfi =
+            Ct5Profile.isCadillacA2LL(receiverSignals.manufacturer, receiverSignals.model)
+        val requireMfiResponse =
+            rejected != null || requireMfiResponse || LiveLabRegistry.mfiRequireResponse || ct5StrictMfi
         val mfiOutcome =
             runMfiChallenge(
                 deadline,
@@ -1398,14 +1417,14 @@ class Iap2SenderSession(
                         null
                     },
                 pinnedLength = pinnedLength,
-                requireResponse = rejected != null || LiveLabRegistry.mfiRequireResponse,
+                requireResponse = requireMfiResponse,
             )
         lastMfiOutcome = mfiOutcome
-        // 单变量实验：要求车机真实回 0xAA03 才能发 0xAA05；否则不伪造认证结果。
-        if (LiveLabRegistry.mfiRequireResponse && mfiOutcome != MfiOutcome.CONFIRMED) {
+        if (requireMfiResponse && mfiOutcome != MfiOutcome.CONFIRMED) {
+            RfcommMfiEvidence.clear()
             throw IOException(
-                "ct5_mfi_require_response=true：车机未回 0xaa03 签名（结果=$mfiOutcome），" +
-                    "按实验要求不发 0xaa05、不标记认证成功",
+                "MFi 认证未通过：车机未回有效 0xaa03 签名（结果=$mfiOutcome），" +
+                    "不发 0xaa05、不标记 IAP2_AUTHENTICATED",
             )
         }
         val mfiStatus =
@@ -1416,6 +1435,17 @@ class Iap2SenderSession(
                     "0xaa02 全程无 0xaa03/0xaa04 应答，认证状态=MFI_UNVERIFIED_SELF_REPORTED" +
                         "（仅手机发送成功，车机放行与否须由 0x4e0d/0x4301 及会话存活验证）"
             }
+        if (mfiOutcome == MfiOutcome.CONFIRMED) {
+            RfcommMfiEvidence.record(
+                identity = identityText(identification),
+                length = lastMfiChallengeLength,
+                uuid = deviceUuid(),
+            )
+            log(
+                "iap2 MFi 认证证据已记录：RFCOMM 0xaa03 签名确认（${lastMfiChallengeLength}B 挑战），" +
+                    "WiFi 阶段据此避免重复无应答挑战与伪造 0xaa05",
+            )
+        }
         send(Iap2MessageIds.MFI_AUTHENTICATION_SUCCEEDED)
         log("iap2 tx=0xaa05 authentication-succeeded（$mfiStatus）")
         reached(ConnectionMilestone.IAP2_AUTHENTICATED)

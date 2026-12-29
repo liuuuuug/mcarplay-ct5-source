@@ -236,6 +236,13 @@ class VideoSender(
     /** 上一次屏幕流 keepAlive 的时刻（uptimeMillis；0 = 尚未发过）。 */
     private var lastKeepAliveAt = 0L
 
+    /** P4 验收：最后一次有效 IDR 的墙上时钟时刻（用于对照主屏暂停/恢复与视频数据口 EOF）。 */
+    @Volatile
+    private var lastIdrSentAtText: String = "无"
+
+    private fun wallClockNow(): String =
+        java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
+
     /** 两次 keepAlive 之间的帧数/字节数（统计体用，catplay ScreenSenderStats 同义）。 */
     private var framesSinceKeepAlive = 0
     private var bytesSinceKeepAlive = 0L
@@ -1021,19 +1028,26 @@ class VideoSender(
                 // 主动暂停不是传输停滞：在同一把锁内清空看门狗基线并作废未消费的补帧请求
                 invalidateHealthRequest()
                 reportScreenSuspended(true)
-                log("VIDEO: 主屏归车机——暂停发送全部视频帧（keepAlive 继续；归还后从新的 IDR 恢复）")
+                log(
+                    "VIDEO: 主屏归车机——暂停发送全部视频帧（keepAlive 继续；归还后从新的 IDR 恢复）" +
+                        " [时刻=${wallClockNow()} 最后IDR=$lastIdrSentAtText]",
+                )
             }
 
             ScreenOutputGate.Transition.RESUMING -> {
                 log(
-                    "VIDEO: 主屏已归还——等待新的 IDR 恢复（本次暂停已跳过 ${decision.skippedThisPause} 帧）",
+                    "VIDEO: 主屏已归还——等待新的 IDR 恢复（本次暂停已跳过 ${decision.skippedThisPause} 帧）" +
+                        " [时刻=${wallClockNow()} 最后IDR=$lastIdrSentAtText]",
                 )
                 prepareScreenResume(passthrough)
             }
 
             ScreenOutputGate.Transition.RESUMED -> {
                 reportScreenSuspended(false)
-                log("VIDEO: 主屏输出恢复——首个 IDR 已放行（本次暂停共跳过 ${decision.skippedThisPause} 帧）")
+                log(
+                    "VIDEO: 主屏输出恢复——首个 IDR 已放行（本次暂停共跳过 ${decision.skippedThisPause} 帧）" +
+                        " [时刻=${wallClockNow()} 最后IDR=$lastIdrSentAtText]",
+                )
                 prepareScreenResume(passthrough)
             }
 
@@ -1483,6 +1497,7 @@ class VideoSender(
             framesSent++
             framesSinceKeepAlive++
             bytesSinceKeepAlive += plain.size.toLong()
+            if (keyFrame) lastIdrSentAtText = wallClockNow()
             if (keyFrame || framesSent <= 3 || framesSent % 150 == 0L) {
                 log("VIDEO: CarWith 帧 #$framesSent ${plain.size}B${if (keyFrame) " (key)" else ""} 已发送")
             }
@@ -1720,6 +1735,7 @@ class VideoSender(
             framesSent++
             framesSinceKeepAlive++
             bytesSinceKeepAlive += plain.size.toLong()
+            if (keyFrame) lastIdrSentAtText = wallClockNow()
             if (keyFrame || framesSent <= 3 || framesSent % 150 == 0L) {
                 log("VIDEO: 帧 #$framesSent ${plain.size}B${if (keyFrame) " (key)" else ""} 已发送")
             }

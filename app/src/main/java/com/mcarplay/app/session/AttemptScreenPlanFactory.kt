@@ -57,6 +57,12 @@ internal interface AttemptScreenPlanPort {
 
     fun handleVideoEnded(capture: VideoEndCapture<VideoSender, CarLifeSession>)
 
+    /**
+     * 仅视频数据口失败（控制通道、音频、CarWith 仍健康）时重建主屏流，不终止整个会话。
+     * 返回 true = 已恢复；false = 无法恢复，调用方按正常视频结束收摊。
+     */
+    fun recoverScreenStreamOnly(): Boolean = false
+
     fun onScreenStreamEndedOnSameNetwork(inviteBeforeStream: CtrlInviteEvidence<Network>?)
 
     fun appendLog(line: String)
@@ -127,6 +133,7 @@ internal class AttemptScreenPlanFactory(
             Collections.synchronizedMap(
                 IdentityHashMap<VideoSender, Pair<Network?, CtrlInviteEvidence<Network>?>>(),
             )
+        val videoPortRecoveryUsed = AtomicBoolean(false)
         val screenPlan =
             ScreenSenderPlan(
                 host = host,
@@ -184,15 +191,28 @@ internal class AttemptScreenPlanFactory(
                         override fun onEnded(sender: VideoSender) {
                             val (sessionNetwork, inviteBeforeStream) =
                                 senderContext.remove(sender) ?: (null to null)
-                            if (screenPolicy.rebuildScreenOnResourceReturn &&
-                                client.modes.screenNeedsRebuild &&
-                                port.isCurrentClient() &&
-                                port.isCurrentVideoSender(sender) &&
-                                client.sessionActive &&
-                                !client.controlChannelClosed &&
-                                scope.isActive
+                            // 本轮会话归属 + 活跃度 + 控制通道健康共通守卫；
+                            // 「主屏让出等待归还」与「单视频口恢复」共用，避免重复判断漂移。
+                            val eligible =
+                                scope.isActive &&
+                                    port.isCurrentClient() &&
+                                    port.isCurrentVideoSender(sender) &&
+                                    client.sessionActive &&
+                                    !client.controlChannelClosed
+                            if (eligible &&
+                                screenPolicy.rebuildScreenOnResourceReturn &&
+                                client.modes.screenNeedsRebuild
                             ) {
                                 port.appendLog("SCREEN: 主屏让出后视频端口已关闭，等待车机归还主屏")
+                                return
+                            }
+                            // P3：单一视频数据口失败不得未经判断就拆掉整条会话。仅在控制通道、
+                            // 音频与 CarWith 均健康时重建一次主屏流（复用既有恢复管线）。
+                            if (eligible &&
+                                !client.cancelled &&
+                                !videoPortRecoveryUsed.getAndSet(true) &&
+                                port.recoverScreenStreamOnly()
+                            ) {
                                 return
                             }
                             port.handleVideoEnded(

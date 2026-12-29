@@ -145,7 +145,16 @@ internal class StreamPipeline(
                 externalVideoSource = plan.externalVideoSource,
                 onVideoFrameSent = { bytes ->
                     if (sender === created) {
-                        ports.currentClient()?.recordMediaStreamActive()
+                        ports.currentClient()?.let { c ->
+                            c.recordMediaStreamActive()
+                            // Observe-only VIDEO last-activity; never enters the bounded protocol timeline.
+                            c.observeDiagnostic(
+                                com.mcarplay.app.airplay.AirPlayLivenessMonitor.ObservedChannel.VIDEO,
+                                com.mcarplay.app.airplay.AirPlayLivenessMonitor.Direction.TX,
+                                summary = "video frame sent",
+                                logToTimeline = false,
+                            )
+                        }
                     }
                     hooksVideoObserver(bytes)
                 },

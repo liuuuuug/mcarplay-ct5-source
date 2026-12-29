@@ -85,6 +85,62 @@ class AirPlayLivenessMonitor(
         }
     }
 
+    /**
+     * Observe-only channel split for CT5 teardown diagnosis. These channels never feed
+     * [State] or [Snapshot.overallState] decisions — they exist solely to answer
+     * "which channel last spoke, who sent FIN/RST, and what happened 10s before teardown".
+     */
+    enum class ObservedChannel {
+        RTSP_CONTROL,
+        EVENT,
+        VIDEO,
+        AUDIO,
+    }
+
+    enum class Direction {
+        TX,
+        RX,
+    }
+
+    data class ObservedEvent(
+        val atMs: Long,
+        val channel: ObservedChannel,
+        val direction: Direction,
+        val summary: String,
+    )
+
+    data class ObservedActivity(
+        val channel: ObservedChannel,
+        val lastTxAtMs: Long? = null,
+        val lastTxSummary: String? = null,
+        val lastRxAtMs: Long? = null,
+        val lastRxSummary: String? = null,
+        val closeSource: String? = null,
+    )
+
+    data class DiagnosticSnapshot(
+        val activities: Map<ObservedChannel, ObservedActivity>,
+        val timeline: List<ObservedEvent>,
+        val firstTeardownReason: String?,
+    ) {
+        fun describe(): String {
+            val activityText =
+                ObservedChannel.entries.joinToString(" ") { ch ->
+                    val a = activities[ch]
+                    if (a == null || (a.lastTxAtMs == null && a.lastRxAtMs == null && a.closeSource == null)) {
+                        "${ch.name}=IDLE"
+                    } else {
+                        val tx = a.lastTxAtMs?.let { "${it}ms:${a.lastTxSummary ?: "-"}" } ?: "-"
+                        val rx = a.lastRxAtMs?.let { "${it}ms:${a.lastRxSummary ?: "-"}" } ?: "-"
+                        val close = a.closeSource?.let { ",close=$it" }.orEmpty()
+                        "${ch.name}=TX[$tx] RX[$rx]$close"
+                    }
+                }
+            val timelineText = timeline.joinToString(" | ") { "${it.atMs}ms ${it.channel.name}/${it.direction.name} ${it.summary}" }
+            return "diag=$activityText firstTeardown=${firstTeardownReason ?: "无"} last10s=[$timelineText]"
+        }
+    }
+
     private class ChannelTracker(
         var active: Boolean = false,
         var lastActivityMs: Long = 0L,
@@ -111,11 +167,133 @@ class AirPlayLivenessMonitor(
     private var stoppingIntent: Boolean = false
     private var stoppingDetail: String? = null
 
+    private class ObservedTracker(
+        var lastTxAtMs: Long? = null,
+        var lastTxSummary: String? = null,
+        var lastRxAtMs: Long? = null,
+        var lastRxSummary: String? = null,
+        var closeSource: String? = null,
+    ) {
+        fun reset() {
+            lastTxAtMs = null
+            lastTxSummary = null
+            lastRxAtMs = null
+            lastRxSummary = null
+            closeSource = null
+        }
+    }
+
+    private val observedTrackers =
+        EnumMap<ObservedChannel, ObservedTracker>(ObservedChannel::class.java).apply {
+            ObservedChannel.entries.forEach { put(it, ObservedTracker()) }
+        }
+    private val observedTimeline = ArrayDeque<ObservedEvent>()
+    @Volatile
+    private var firstTeardownReason: String? = null
+
+    /**
+     * Observe-only: record a send/receive on a fine-grained channel. Never changes
+     * [State], [Snapshot], or any teardown decision. `summary` is caller-truncated
+     * to keep payloads out of diagnostics.
+     */
+    fun recordObservedActivity(
+        channel: ObservedChannel,
+        direction: Direction,
+        atMs: Long = nowMillis(),
+        summary: String,
+        logToTimeline: Boolean = true,
+    ) {
+        val safe = summary.take(MAX_SUMMARY_CHARS)
+        synchronized(lock) {
+            val tracker = observedTrackers.getValue(channel)
+            if (direction == Direction.TX) {
+                tracker.lastTxAtMs = atMs
+                tracker.lastTxSummary = safe
+            } else {
+                tracker.lastRxAtMs = atMs
+                tracker.lastRxSummary = safe
+            }
+            // High-frequency media channels (AUDIO/VIDEO) update "last activity" only;
+            // the bounded protocol timeline is reserved for control-plane events so it
+            // cannot be flooded by ~136 audio packets/s.
+            if (logToTimeline) {
+                observedTimeline.addLast(ObservedEvent(atMs, channel, direction, safe))
+                trimObservedTimeline(atMs)
+            }
+        }
+    }
+
+    /** Observe-only: record who closed a channel (peer_fin / peer_reset / local / ...). */
+    fun recordObservedClose(
+        channel: ObservedChannel,
+        source: String,
+        atMs: Long = nowMillis(),
+    ) {
+        val safe = source.take(MAX_SUMMARY_CHARS)
+        synchronized(lock) {
+            observedTrackers.getValue(channel).closeSource = safe
+            observedTimeline.addLast(ObservedEvent(atMs, channel, Direction.RX, "close=$safe"))
+            trimObservedTimeline(atMs)
+        }
+    }
+
+    /**
+     * Observe-only: freeze the FIRST teardown trigger for this connection. Later calls
+     * are ignored so teardown cleanup cannot overwrite the original cause.
+     */
+    fun recordFirstTeardownReason(reason: String) {
+        val safe = reason.take(MAX_SUMMARY_CHARS)
+        synchronized(lock) {
+            if (firstTeardownReason == null) firstTeardownReason = safe
+        }
+    }
+
+    /**
+     * Snapshot of the observe-only diagnostics, including a bounded protocol timeline
+     * covering roughly the last [DIAGNOSTIC_WINDOW_MS] ms before teardown.
+     */
+    fun diagnosticSnapshot(): DiagnosticSnapshot {
+        val now = nowMillis()
+        synchronized(lock) {
+            trimObservedTimeline(now)
+            val activities =
+                ObservedChannel.entries.associateWith { channel ->
+                    val t = observedTrackers.getValue(channel)
+                    ObservedActivity(
+                        channel = channel,
+                        lastTxAtMs = t.lastTxAtMs,
+                        lastTxSummary = t.lastTxSummary,
+                        lastRxAtMs = t.lastRxAtMs,
+                        lastRxSummary = t.lastRxSummary,
+                        closeSource = t.closeSource,
+                    )
+                }
+            return DiagnosticSnapshot(
+                activities = activities,
+                timeline = observedTimeline.toList(),
+                firstTeardownReason = firstTeardownReason,
+            )
+        }
+    }
+
+    private fun trimObservedTimeline(now: Long) {
+        val cutoff = now - DIAGNOSTIC_WINDOW_MS
+        while (observedTimeline.isNotEmpty() && observedTimeline.first().atMs < cutoff) {
+            observedTimeline.removeFirst()
+        }
+        while (observedTimeline.size > MAX_TIMELINE_EVENTS) {
+            observedTimeline.removeFirst()
+        }
+    }
+
     fun resetForNewConnection() {
         synchronized(lock) {
             trackers.values.forEach(ChannelTracker::reset)
             stoppingIntent = false
             stoppingDetail = null
+            observedTrackers.values.forEach(ObservedTracker::reset)
+            observedTimeline.clear()
+            firstTeardownReason = null
         }
     }
 
@@ -383,5 +561,10 @@ class AirPlayLivenessMonitor(
         const val UDP_KEEPALIVE_PROBE_GRACE_MS = 2_000L
         const val UDP_KEEPALIVE_PROBE_THRESHOLD_MS = DEFAULT_UDP_KEEPALIVE_INTERVAL_MS + UDP_KEEPALIVE_PROBE_GRACE_MS
         const val UDP_KEEPALIVE_STALLED_THRESHOLD_MS = STALLED_THRESHOLD_MS
+
+        /** Observe-only timeline retention window (~10s before teardown). */
+        const val DIAGNOSTIC_WINDOW_MS = 10_000L
+        const val MAX_TIMELINE_EVENTS = 256
+        const val MAX_SUMMARY_CHARS = 160
     }
 }

@@ -625,6 +625,122 @@ class AirPlayLivenessMonitorTest {
         }
     }
 
+    @Test
+    fun observeOnlyDiagnosticsNeverChangeLivenessStateOrTeardown() {
+        var now = 0L
+        val monitor = AirPlayLivenessMonitor(nowMillis = { now })
+        monitor.recordTcpConnected()
+        monitor.recordRtspFeedbackOk()
+
+        monitor.recordObservedActivity(
+            AirPlayLivenessMonitor.ObservedChannel.RTSP_CONTROL,
+            AirPlayLivenessMonitor.Direction.TX,
+            summary = "TX SETUP /stream CSeq=3",
+        )
+        monitor.recordObservedActivity(
+            AirPlayLivenessMonitor.ObservedChannel.EVENT,
+            AirPlayLivenessMonitor.Direction.RX,
+            summary = "RX /command changeModes",
+        )
+        monitor.recordObservedClose(
+            AirPlayLivenessMonitor.ObservedChannel.RTSP_CONTROL,
+            source = "peer_fin",
+        )
+
+        val snap = monitor.snapshot()
+        assertEquals(AirPlayLivenessMonitor.State.HEALTHY, snap.overallState)
+        assertFalse(snap.confirmedDisconnected)
+
+        val diag = monitor.diagnosticSnapshot()
+        assertEquals("TX SETUP /stream CSeq=3", diag.activities[AirPlayLivenessMonitor.ObservedChannel.RTSP_CONTROL]?.lastTxSummary)
+        assertEquals("peer_fin", diag.activities[AirPlayLivenessMonitor.ObservedChannel.RTSP_CONTROL]?.closeSource)
+        assertEquals("RX /command changeModes", diag.activities[AirPlayLivenessMonitor.ObservedChannel.EVENT]?.lastRxSummary)
+        assertTrue(diag.timeline.any { it.summary.contains("close=peer_fin") })
+        assertEquals(diag.describe(), DiagnosticRedactor().redact(diag.describe()))
+    }
+
+    @Test
+    fun highFrequencyMediaActivityUpdatesLastActivityButNotTimeline() {
+        var now = 0L
+        val monitor = AirPlayLivenessMonitor(nowMillis = { now })
+        repeat(500) { i ->
+            now = i.toLong()
+            monitor.recordObservedActivity(
+                AirPlayLivenessMonitor.ObservedChannel.AUDIO,
+                AirPlayLivenessMonitor.Direction.TX,
+                summary = "audio packet $i",
+                logToTimeline = false,
+            )
+            monitor.recordObservedActivity(
+                AirPlayLivenessMonitor.ObservedChannel.VIDEO,
+                AirPlayLivenessMonitor.Direction.TX,
+                summary = "video frame $i",
+                logToTimeline = false,
+            )
+        }
+        val diag = monitor.diagnosticSnapshot()
+        assertEquals("audio packet 499", diag.activities[AirPlayLivenessMonitor.ObservedChannel.AUDIO]?.lastTxSummary)
+        assertEquals("video frame 499", diag.activities[AirPlayLivenessMonitor.ObservedChannel.VIDEO]?.lastTxSummary)
+        assertTrue("高频通道不得灌入协议时间线", diag.timeline.isEmpty())
+    }
+
+    @Test
+    fun diagnosticTimelineIsBoundedToTenSecondWindowAndEventCap() {
+        var now = 0L
+        val monitor = AirPlayLivenessMonitor(nowMillis = { now })
+        // Events older than 10s must be trimmed on the next diagnostic snapshot
+        monitor.recordObservedActivity(
+            AirPlayLivenessMonitor.ObservedChannel.RTSP_CONTROL,
+            AirPlayLivenessMonitor.Direction.TX,
+            atMs = 0L,
+            summary = "old",
+        )
+        now = AirPlayLivenessMonitor.DIAGNOSTIC_WINDOW_MS + 1L
+        monitor.recordObservedActivity(
+            AirPlayLivenessMonitor.ObservedChannel.RTSP_CONTROL,
+            AirPlayLivenessMonitor.Direction.RX,
+            atMs = now,
+            summary = "fresh",
+        )
+        val diag = monitor.diagnosticSnapshot()
+        assertTrue("10 秒窗口外的事件应被裁剪", diag.timeline.none { it.summary == "old" })
+        assertTrue(diag.timeline.any { it.summary == "fresh" })
+
+        // Event cap must hold even when all events are within the time window
+        val capped = AirPlayLivenessMonitor(nowMillis = { 0L })
+        repeat(AirPlayLivenessMonitor.MAX_TIMELINE_EVENTS + 50) { i ->
+            capped.recordObservedActivity(
+                AirPlayLivenessMonitor.ObservedChannel.EVENT,
+                AirPlayLivenessMonitor.Direction.RX,
+                atMs = i.toLong(),
+                summary = "e$i",
+            )
+        }
+        assertEquals(AirPlayLivenessMonitor.MAX_TIMELINE_EVENTS, capped.diagnosticSnapshot().timeline.size)
+    }
+
+    @Test
+    fun firstTeardownReasonIsFrozenAndClearedOnReconnect() {
+        val monitor = AirPlayLivenessMonitor(nowMillis = { 0L })
+        monitor.recordFirstTeardownReason("control_peer_fin")
+        monitor.recordFirstTeardownReason("video_eof_cleanup")
+        assertEquals("control_peer_fin", monitor.diagnosticSnapshot().firstTeardownReason)
+
+        monitor.resetForNewConnection()
+        assertEquals(null, monitor.diagnosticSnapshot().firstTeardownReason)
+        assertTrue(monitor.diagnosticSnapshot().timeline.isEmpty())
+        assertEquals(
+            AirPlayLivenessMonitor.State.IDLE,
+            monitor.diagnosticSnapshot().activities[AirPlayLivenessMonitor.ObservedChannel.RTSP_CONTROL]?.let {
+                if (it.lastTxAtMs == null && it.lastRxAtMs == null && it.closeSource == null) {
+                    AirPlayLivenessMonitor.State.IDLE
+                } else {
+                    AirPlayLivenessMonitor.State.HEALTHY
+                }
+            },
+        )
+    }
+
     private fun awaitCondition(
         timeoutMs: Long,
         condition: () -> Boolean,

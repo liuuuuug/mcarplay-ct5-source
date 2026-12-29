@@ -2972,7 +2972,16 @@ object SessionController {
                     override fun onMediaActive(
                         client: AirPlayClient,
                         generation: Long,
-                    ) = client.recordMediaStreamActive(expectedEpoch = generation, clearSuspended = false)
+                    ) {
+                        client.recordMediaStreamActive(expectedEpoch = generation, clearSuspended = false)
+                        // Observe-only AUDIO last-activity; never enters the bounded protocol timeline.
+                        client.observeDiagnostic(
+                            com.mcarplay.app.airplay.AirPlayLivenessMonitor.ObservedChannel.AUDIO,
+                            com.mcarplay.app.airplay.AirPlayLivenessMonitor.Direction.TX,
+                            summary = "audio packet sent",
+                            logToTimeline = false,
+                        )
+                    }
 
                     override fun receiverIdentity(client: AirPlayClient) = client.receiverIdentity()
 

@@ -273,6 +273,23 @@ class AirPlayClient(
 
     fun livenessSnapshot(): AirPlayLivenessMonitor.Snapshot = livenessMonitor.snapshot()
 
+    /** Observe-only CT5 teardown diagnostics; never drives any teardown decision. */
+    fun livenessDiagnosticSnapshot(): AirPlayLivenessMonitor.DiagnosticSnapshot = livenessMonitor.diagnosticSnapshot()
+
+    /**
+     * Observe-only: called by session teardown entry points to freeze the FIRST trigger
+     * that began tearing down this session. Later cleanup causes must not overwrite it.
+     */
+    fun recordTeardownTrigger(reason: String) = livenessMonitor.recordFirstTeardownReason(reason)
+
+    /** Observe-only: record fine-grained RX/TX on one diagnostic channel. */
+    internal fun observeDiagnostic(
+        channel: AirPlayLivenessMonitor.ObservedChannel,
+        direction: AirPlayLivenessMonitor.Direction,
+        summary: String,
+        logToTimeline: Boolean = true,
+    ) = livenessMonitor.recordObservedActivity(channel, direction, summary = summary, logToTimeline = logToTimeline)
+
     internal fun configureLivenessForTest(
         nowMillis: () -> Long,
         sampleIntervalMs: Long = 1_000L,
@@ -985,6 +1002,9 @@ class AirPlayClient(
             } ?: run { endingLinkSummaryCache = null }
             // 第四优先级：把首发断因与车机认可度证据串成一条结论，下一轮单变量验证可直接对照。
         log(teardownDiagnosisLine())
+        // Observe-only CT5 断链前诊断：各通道最后收发、FIN/RST 来源、首个 teardown 原因、
+        // 以及有界协议时间线。仅记录，不参与任何 teardown 判定。
+        log("SESSION: 断链诊断 ${livenessMonitor.diagnosticSnapshot().describe()}")
         firstControlCloseCause = null
         recordAcceptedAtMs = 0L
             closing.second?.interrupt()
@@ -3321,6 +3341,10 @@ class AirPlayClient(
                                 continue
                             }
                         if (count < 0) {
+                            livenessMonitor.recordObservedClose(
+                                AirPlayLivenessMonitor.ObservedChannel.EVENT,
+                                source = "peer_fin",
+                            )
                             log("EVENT: 通道关闭（EOF）")
                             break
                         }
@@ -3687,6 +3711,11 @@ class AirPlayClient(
                 val output = client.getOutputStream()
                 output.write(wire)
                 output.flush()
+                livenessMonitor.recordObservedActivity(
+                    AirPlayLivenessMonitor.ObservedChannel.RTSP_CONTROL,
+                    AirPlayLivenessMonitor.Direction.TX,
+                    summary = "TX $method $targetPath CSeq=$cseq",
+                )
                 onWritten?.invoke()
             } catch (error: Throwable) {
                 synchronized(pendingLock) { pendingResponses.remove(cseq) }
@@ -3801,6 +3830,10 @@ class AirPlayClient(
             // CT5 21s 断链排障：FIN / RST / 本地关闭 / 解密失败统一在这里落一条分类日志，
             // 携带原始错误与断链前最后一条 RTSP 请求（第四优先级：保留原始错误 + 最后交互）。
             // reason 字段保持 "peer_closed" 兼容既有诊断契约；精确分类进 firstControlCloseCause。
+            livenessMonitor.recordObservedClose(
+                AirPlayLivenessMonitor.ObservedChannel.RTSP_CONTROL,
+                source = closeCause,
+            )
             log(
                 "AIRPLAY: 控制通道断因分类 cause=$closeCause" +
                     (if (closeDetail.isEmpty()) "" else " detail=$closeDetail") +
@@ -3864,6 +3897,11 @@ class AirPlayClient(
         head: String,
     ) {
         val message = RtspMessage(statusLine, body, head)
+        livenessMonitor.recordObservedActivity(
+            AirPlayLivenessMonitor.ObservedChannel.RTSP_CONTROL,
+            AirPlayLivenessMonitor.Direction.RX,
+            summary = "RX $statusLine cseq=${message.cseq} request=${message.isRequest}",
+        )
         message.cseq?.let { responseHeads[it] = head }
         val queue = message.cseq?.let { pendingResponses[it] }
         if (queue != null) {

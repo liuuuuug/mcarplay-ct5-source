@@ -90,14 +90,17 @@ class DisclaimerContentTest {
     fun contentCoversMandatoryTopics() {
         val text = DisclaimerContent.sections.joinToString("\n") { it.title + "\n" + it.body }
         // 分享出去必须讲清的三类内容：测试范围、驾驶风险、系统权限
-        assertTrue(text.contains("本轮 CarWith 桥接测试组合"))
+        assertTrue(text.contains("本 CT5 衍生版本调试组合"))
         assertTrue(text.contains("小米 17 Pro Max"))
-        assertTrue(text.contains("真实车机仍待验收"))
+        assertTrue(text.contains("真实车机 10 分钟验收仍待完成"))
         assertTrue(text.contains("驾驶安全"))
         assertTrue(text.contains("Shizuku"))
         // 非官方声明（避免被误认为与 Apple 有关联）
         assertTrue(text.contains("非官方"))
         assertTrue(text.contains("商标"))
+        // 尊重原项目协议：说明衍生来源并保留上游 MIT 许可与版权
+        assertTrue(text.contains("CarDeck"))
+        assertTrue(text.contains("MIT 许可"))
     }
 
     @Test
@@ -110,6 +113,8 @@ class DisclaimerContentTest {
         assertTrue(text.contains("Shizuku"))
         assertTrue(text.contains("unofficial"))
         assertTrue(text.contains("trademarks"))
+        assertTrue(text.contains("CarDeck"))
+        assertTrue(text.contains("MIT license"))
         assertFalse(text.contains("**"))
     }
 

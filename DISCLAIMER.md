@@ -3,6 +3,13 @@
 > 本文件与 App 内首次启动时展示的免责声明同源。App 内声明为中文正文，
 > 本文件作为仓库层面的补充，供下载、分发、二次分发时一并向使用者提供。
 
+## 项目来源与定位
+
+本仓库是**基于原项目 [mcarplay](https://github.com/wangxso/mcarplay) 衍生的、
+面向 2024 款凯迪拉克 CT5 原厂车机连接适配的小米手机版本**（下称「本应用」）。
+本应用保留原项目的 MIT 许可证、上游版权声明与 NOTICE，不改动原项目协议；
+CT5 适配与诊断改动仅作为衍生版本的一部分发布。
+
 ## 非官方声明
 
 本项目（下称「本应用」）是一个**非官方的个人实验性项目**，与 Apple Inc.、
@@ -33,17 +40,20 @@
 
 ## 已测试范围
 
-本轮 mcarplay CarWith 桥接在以下组合上验证：
+本 CT5 衍生版本基于以下小米手机与 CarWith 组合开展真实车机连接调试：
 
 | 角色 | 设备 |
 |---|---|
 | 手机 | 小米 17 Pro Max（2509FPN0BC），HyperOS OS4.0.4.0.XPBCNXM |
 | 原厂组件 | CarWith 4.0.20-20260923 / 小米 CarLife 8.8.4 |
-| 接收端 | PA2353 Android 14 平板 / DiPlay 0.2.21 |
+| 目标接收端 | 2024 款凯迪拉克 CT5 原厂车机（A2LL） |
 
-已验证视频、触控和音乐播放；导航提示、暂停恢复、完整稳定性和真实车机仍待验收。
-上游 CarDeck 的测试记录不作为本桥接的车型适配结论。应用最低 API 为 31，
-可选「应用横屏」功能需要 Android 14 及以上。
+2026-12-29 已采集完整诊断日志与多场实车实验记录（`docs/ct5-lab/`），
+用于定位 Wi-Fi 虚拟 iAP2 认证、主屏资源切换与连接生命周期问题。
+**连续 10 分钟稳定连接、长时间音频与触控、主屏资源切换后的恢复仍处于单变量实车验收阶段，
+尚未达成最终验收结论**；导航提示等其它功能亦未在 CT5 原厂车机上完成全量验证。
+上游 mcarplay / CarDeck 的台架与平板（PA2353 / DiPlay）测试记录不作为本 CT5 版本的车型适配结论。
+应用最低 API 为 31，可选「应用横屏」功能需要 Android 14 及以上。
 
 ## 系统权限说明
 
@@ -77,15 +87,18 @@
 
 ## 第三方代码与许可
 
-本项目基于 MIT 许可的 [CarDeck](https://github.com/shaonialife/cardeck) 继续开发，
-保留其原始版权和许可证。依赖库与研究参考见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目基于原项目 [mcarplay](https://github.com/wangxso/mcarplay) 进行 CT5 连接适配，
+而 mcarplay 基于 MIT 许可的 [CarDeck](https://github.com/shaonialife/cardeck) 继续开发。
+原项目的 `Copyright (c) 2026 lizhihua` 版权声明与 MIT 许可证均原样保留在 [LICENSE](LICENSE)、
+[NOTICE](NOTICE) 与 `docs/licenses/CarDeck-MIT.txt`，本声明不改变上游许可义务。
+依赖库与研究参考见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 第三方项目仍受其自身许可证约束；本项目的声明不会改变这些许可义务。
 `reference/` 及本地研究 APK 不进入源码分发包。请勿分发从固件或设备中提取的私钥或私有素材。
 
 ## 许可证
 
-本应用源码以 [MIT License](LICENSE) 发布。
+本应用源码沿用原项目的 [MIT License](LICENSE) 发布。
 
 ---
 
-*最后更新：2026-10-26*
+*最后更新：2026-12-29*

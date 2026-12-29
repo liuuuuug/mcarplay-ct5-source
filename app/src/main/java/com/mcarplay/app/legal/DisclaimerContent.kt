@@ -34,6 +34,9 @@ internal object DisclaimerContent {
                 body =
                     "mcarplay 是一个非官方的实验性项目：把小米 CarWith 的原生视频、声音和触控" +
                         "桥接到无线 CarPlay 接收端，显示的界面由 CarWith 提供。\n\n" +
+                        "本版本是基于原项目 mcarplay（其上游为 MIT 许可的 CarDeck）进行" +
+                        "2024 款凯迪拉克 CT5 原厂车机连接适配的小米手机版本，保留原项目版权与 " +
+                        "MIT 许可，不改动原项目协议。\n\n" +
                         "本项目与 Apple Inc.、小米及任何汽车厂商均无关联，未获得任何授权或认证，" +
                         "也不是 MFi 认证产品。「CarPlay」「AirPlay」是 Apple Inc. 的商标，" +
                         "此处仅用于说明兼容目标，不表示任何关联或背书。",
@@ -43,12 +46,14 @@ internal object DisclaimerContent {
                 body =
                     "当前为开发测试版本，功能、界面与协议实现都可能随时变更，可能存在未发现的" +
                         "缺陷。不承诺任何稳定性、兼容性或可用性。\n\n" +
-                        "本轮 CarWith 桥接测试组合：\n" +
+                        "本 CT5 衍生版本调试组合：\n" +
                         "· 手机：小米 17 Pro Max / HyperOS OS4.0.4.0.XPBCNXM\n" +
                         "· 组件：CarWith 4.0.20 / 小米 CarLife 8.8.4\n" +
-                        "· 接收端：PA2353 Android 14 平板 / DiPlay 0.2.21\n\n" +
-                        "已验证视频、触控和音乐播放；导航提示、暂停恢复、长时间稳定性和真实车机" +
-                        "仍待验收。\n\n" +
+                        "· 目标接收端：2024 款凯迪拉克 CT5 原厂车机（A2LL）\n\n" +
+                        "已采集 2026-12-29 实车诊断日志并开展单变量验证；连续 10 分钟稳定连接、" +
+                        "长时间音频与触控、主屏资源切换后的恢复以及真实车机 10 分钟验收仍待完成；" +
+                        "导航提示等功能亦未在 CT5 上完成全量验证。\n\n" +
+                        "上游 mcarplay 与 CarDeck 的平板台架记录不作为本 CT5 版本的车型适配结论。" +
                         "其他手机、其他 Android 版本、其他车型均未验证，可能完全无法工作，" +
                         "也可能出现画面异常、触摸错位或反复断连。\n\n" +
                         "「应用横屏」功能需要 Android 14 及以上系统；Android 13 及更早机型" +
@@ -99,9 +104,10 @@ internal object DisclaimerContent {
             Section(
                 title = "开源与反馈",
                 body =
-                    "本项目为个人实验性作品，以 MIT 许可证开源，欢迎反馈问题，但不承诺修复时限。" +
+                    "本项目为个人实验性作品，沿用原项目 mcarplay（上游 CarDeck）的 MIT 许可证开源，" +
+                        "保留其原始版权与许可声明，欢迎反馈问题，但不承诺修复时限。" +
                         "由于涉及协议实现与第三方 ROM 差异，部分问题可能无法解决。\n\n" +
-                        "完整条款（非官方声明、商标归属、安全警告、已测试范围）见仓库根目录的 " +
+                        "完整条款（项目来源、非官方声明、商标归属、安全警告、已测试范围）见仓库根目录的 " +
                         "DISCLAIMER.md，与本页内容同源。",
             ),
         )
@@ -114,6 +120,9 @@ internal object DisclaimerContent {
                 body =
                     "mcarplay is an unofficial, experimental project: it bridges the native video, sound and touch of " +
                         "Xiaomi CarWith to a wireless CarPlay receiver, and the interface you see is provided by CarWith.\n\n" +
+                        "This build is a Xiaomi phone derivative of the original mcarplay project (its upstream is " +
+                        "CarDeck under the MIT license), adapted for connecting to the factory 2024 Cadillac CT5 head " +
+                        "unit. The upstream copyright and MIT license are retained unchanged.\n\n" +
                         "This project is not affiliated with Apple Inc., Xiaomi or any car maker, has no authorization or " +
                         "certification from them, and is not an MFi-certified product. \"CarPlay\" and \"AirPlay\" are " +
                         "trademarks of Apple Inc., used here only to describe the compatibility target; no affiliation or " +
@@ -124,13 +133,17 @@ internal object DisclaimerContent {
                 body =
                     "This is a development test build. Features, interface and protocol implementation may change at any " +
                         "time, and there may be undiscovered defects. No stability, compatibility or availability is promised.\n\n" +
-                        "CarWith bridge combination tested in this round:\n" +
+                        "CT5 derivative debugging combination:\n" +
                         "· Phone: Xiaomi 17 Pro Max / HyperOS OS4.0.4.0.XPBCNXM\n" +
                         "· Components: CarWith 4.0.20 / Xiaomi CarLife 8.8.4\n" +
-                        "· Receiver: PA2353 Android 14 tablet / DiPlay 0.2.21\n\n" +
-                        "Video, touch and music playback have been verified; navigation prompts, pause and resume, long-run " +
-                        "stability and real head units still need acceptance testing.\n\n" +
-                        "Other phones, other Android versions and other car models are unverified. They may not work at all, " +
+                        "· Target receiver: 2024 Cadillac CT5 factory head unit (A2LL)\n\n" +
+                        "2026-12-29 real-car diagnostic logs have been collected for single-variable verification; " +
+                        "10-minute continuous stability, long-run audio and touch, screen-ownership recovery and " +
+                        "real head-unit 10-minute acceptance are still pending. Navigation prompts and other features " +
+                        "have not been fully verified on the CT5 either.\n\n" +
+                        "Upstream mcarplay / CarDeck tablet bench records do not constitute vehicle-adaptation conclusions " +
+                        "for this CT5 build. Other phones, other Android versions and other car models are unverified. " +
+                        "They may not work at all, " +
                         "or may show picture problems, misplaced touches or repeated disconnects.\n\n" +
                         "Landscape apps requires Android 14 or later; on Android 13 and earlier it is unavailable (the settings " +
                         "panel says it is unsupported).",
@@ -184,11 +197,12 @@ internal object DisclaimerContent {
             Section(
                 title = "Open source and feedback",
                 body =
-                    "This is a personal experimental project, open source under the MIT license. Feedback is welcome, but " +
-                        "no fix timeline is promised. Because it involves protocol implementation and differences between " +
-                        "third-party ROMs, some problems may not be solvable.\n\n" +
-                        "The full terms (unofficial status, trademark ownership, safety warnings, tested scope) are in " +
-                        "DISCLAIMER.md at the repository root, from the same source as this page.",
+                    "This is a personal experimental project, open source under the MIT license inherited from the " +
+                        "original mcarplay project (upstream CarDeck), with its original copyright and license retained. " +
+                        "Feedback is welcome, but no fix timeline is promised. Because it involves protocol implementation " +
+                        "and differences between third-party ROMs, some problems may not be solvable.\n\n" +
+                        "The full terms (project origin, unofficial status, trademark ownership, safety warnings, tested " +
+                        "scope) are in DISCLAIMER.md at the repository root, from the same source as this page.",
             ),
         )
 }

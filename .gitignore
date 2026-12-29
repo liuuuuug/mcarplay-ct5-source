@@ -22,6 +22,7 @@ __pycache__/
 *.aab
 *.apks
 *.log
+*.jsonl
 *.h264
 *.pcap
 *.pcapng
